@@ -1,24 +1,36 @@
 import { LanguageId } from '../types';
 import { highlightLine } from '../lang';
+import { applyCompletion, CompletionMatch, getCompletions } from '../lang/autocomplete';
 
 export interface CodeEditorCallbacks {
   onChange?: (code: string) => void;
   onRunShortcut?: () => void;
 }
 
+const LINE_HEIGHT_PX = 22;
+const PAD_TOP_PX = 10;
+const PAD_LEFT_PX = 14;
+
 /**
- * Lightweight, zero-dependency syntax-highlighted code editor supporting
- * active executing line indicators, error gutters, auto-indentation, and Tab handling.
+ * Syntax-highlighted code editor with active executing line indicator, error gutter,
+ * smart auto-indentation, and live context-aware command autocomplete (e.g. `drone.m`).
  */
 export class CodeEditor {
   private root: HTMLElement;
   private gutterEl: HTMLElement;
+  private stageEl: HTMLElement;
   private highlightEl: HTMLElement;
   private textarea: HTMLTextAreaElement;
+  private popupEl: HTMLElement;
+  private measureEl: HTMLElement;
+
   private lang: LanguageId = 'python';
   private activeLine: number | null = null;
   private errorLine: number | null = null;
   private callbacks: CodeEditorCallbacks;
+
+  private completion: CompletionMatch | null = null;
+  private selectedIndex = 0;
 
   constructor(container: HTMLElement, callbacks: CodeEditorCallbacks = {}) {
     this.callbacks = callbacks;
@@ -29,8 +41,8 @@ export class CodeEditor {
     this.gutterEl.className = 'code-gutter';
     this.gutterEl.setAttribute('aria-hidden', 'true');
 
-    const stage = document.createElement('div');
-    stage.className = 'code-stage';
+    this.stageEl = document.createElement('div');
+    this.stageEl.className = 'code-stage';
 
     this.highlightEl = document.createElement('pre');
     this.highlightEl.className = 'code-highlight';
@@ -43,11 +55,26 @@ export class CodeEditor {
     this.textarea.autocomplete = 'off';
     this.textarea.autocapitalize = 'off';
     this.textarea.setAttribute('aria-label', 'Edytor kodu sterującego dronem');
+    this.textarea.setAttribute('aria-autocomplete', 'list');
 
-    stage.appendChild(this.highlightEl);
-    stage.appendChild(this.textarea);
+    this.popupEl = document.createElement('div');
+    this.popupEl.id = 'code-autocomplete-popup';
+    this.popupEl.className = 'ac-popup';
+    this.popupEl.setAttribute('role', 'listbox');
+    this.popupEl.setAttribute('aria-label', 'Podpowiedzi komend');
+
+    // Hidden character-width probe matching editor monospace metrics
+    this.measureEl = document.createElement('span');
+    this.measureEl.className = 'code-char-probe';
+    this.measureEl.setAttribute('aria-hidden', 'true');
+    this.measureEl.textContent = '0000000000';
+
+    this.stageEl.appendChild(this.highlightEl);
+    this.stageEl.appendChild(this.textarea);
+    this.stageEl.appendChild(this.measureEl);
+    this.stageEl.appendChild(this.popupEl);
     this.root.appendChild(this.gutterEl);
-    this.root.appendChild(stage);
+    this.root.appendChild(this.stageEl);
     container.appendChild(this.root);
 
     this.bindEvents();
@@ -59,20 +86,75 @@ export class CodeEditor {
       this.errorLine = null;
       this.render();
       this.callbacks.onChange?.(this.textarea.value);
+      this.updateAutocomplete(false);
     });
 
     this.textarea.addEventListener('scroll', () => {
       this.highlightEl.scrollTop = this.textarea.scrollTop;
       this.highlightEl.scrollLeft = this.textarea.scrollLeft;
       this.gutterEl.scrollTop = this.textarea.scrollTop;
+      if (this.completion) {
+        this.positionPopup();
+      }
+    });
+
+    this.textarea.addEventListener('click', () => {
+      this.closeAutocomplete();
+    });
+
+    this.textarea.addEventListener('blur', () => {
+      this.closeAutocomplete();
+    });
+
+    // Prevent blur before mouse click accepts a completion row
+    this.popupEl.addEventListener('mousedown', (e) => {
+      e.preventDefault();
     });
 
     this.textarea.addEventListener('keydown', (e) => {
-      // Ctrl+Enter / Cmd+Enter to run mission
+      // Ctrl+Space manually opens autocomplete
+      if (e.ctrlKey && e.code === 'Space') {
+        e.preventDefault();
+        this.updateAutocomplete(true);
+        return;
+      }
+
+      // Ctrl+Enter / Cmd+Enter runs mission
       if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
+        this.closeAutocomplete();
         this.callbacks.onRunShortcut?.();
         return;
+      }
+
+      // Keyboard navigation when autocomplete popup is open
+      if (this.completion && this.completion.items.length > 0) {
+        if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          this.selectedIndex = (this.selectedIndex + 1) % this.completion.items.length;
+          this.renderPopup();
+          return;
+        }
+        if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          this.selectedIndex =
+            (this.selectedIndex - 1 + this.completion.items.length) % this.completion.items.length;
+          this.renderPopup();
+          return;
+        }
+        if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
+          e.preventDefault();
+          this.acceptCompletion(this.selectedIndex);
+          return;
+        }
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          this.closeAutocomplete();
+          return;
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          this.closeAutocomplete();
+        }
       }
 
       // Tab / Shift+Tab indentation
@@ -87,7 +169,6 @@ export class CodeEditor {
           this.textarea.value = val.slice(0, start) + indentUnit + val.slice(end);
           this.textarea.selectionStart = this.textarea.selectionEnd = start + indentUnit.length;
         } else {
-          // Outdent current line
           const lineStart = val.lastIndexOf('\n', start - 1) + 1;
           const lineSlice = val.slice(lineStart);
           const match = lineSlice.match(/^( {1,4}|\t)/);
@@ -130,8 +211,160 @@ export class CodeEditor {
     });
   }
 
+  private updateAutocomplete(manual: boolean): void {
+    const start = this.textarea.selectionStart;
+    const end = this.textarea.selectionEnd;
+    if (start !== end) {
+      this.closeAutocomplete();
+      return;
+    }
+
+    const match = getCompletions(this.textarea.value, start, this.lang, manual);
+    if (!match || match.items.length === 0) {
+      this.closeAutocomplete();
+      return;
+    }
+
+    this.completion = match;
+    this.selectedIndex = 0;
+    this.renderPopup();
+    this.positionPopup();
+  }
+
+  private closeAutocomplete(): void {
+    this.completion = null;
+    this.selectedIndex = 0;
+    this.popupEl.classList.remove('is-open');
+    this.popupEl.innerHTML = '';
+  }
+
+  private acceptCompletion(idx: number): void {
+    if (!this.completion) return;
+    const item = this.completion.items[idx];
+    if (!item) return;
+
+    const { nextCode, nextCursor } = applyCompletion(this.textarea.value, this.completion, item);
+    this.textarea.value = nextCode;
+    this.textarea.focus();
+    this.textarea.selectionStart = this.textarea.selectionEnd = nextCursor;
+
+    this.closeAutocomplete();
+    this.render();
+    this.callbacks.onChange?.(this.textarea.value);
+
+    // Chained trigger: accepting `drone` -> `drone.` immediately displays all drone methods
+    if (item.insertText.endsWith('.')) {
+      this.updateAutocomplete(false);
+    }
+  }
+
+  private renderPopup(): void {
+    if (!this.completion) return;
+    const items = this.completion.items;
+
+    const listHtml = items
+      .map((item, i) => {
+        const active = i === this.selectedIndex ? ' is-selected' : '';
+        const kindCls =
+          item.kind === 'Akcja'
+            ? 'kind-action'
+            : item.kind === 'Czujnik'
+            ? 'kind-sensor'
+            : item.kind === 'Funkcja'
+            ? 'kind-fn'
+            : 'kind-syntax';
+        return `
+          <button
+            class="ac-item${active}"
+            type="button"
+            role="option"
+            aria-selected="${i === this.selectedIndex ? 'true' : 'false'}"
+            data-ac-index="${i}"
+          >
+            <span class="ac-main">
+              <span class="ac-kind ${kindCls}">${item.kind}</span>
+              <code class="ac-label">${this.escapeHtml(item.label)}</code>
+            </span>
+            <span class="ac-detail">${this.escapeHtml(item.detail)}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    this.popupEl.innerHTML = `
+      <div class="ac-list">${listHtml}</div>
+      <div class="ac-footer">
+        <span>Tab lub Enter: wstaw</span>
+        <span>Esc: zamknij</span>
+      </div>
+    `;
+    this.popupEl.classList.add('is-open');
+
+    this.popupEl.querySelectorAll<HTMLButtonElement>('.ac-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.acIndex);
+        this.acceptCompletion(idx);
+      });
+      btn.addEventListener('mouseenter', () => {
+        const idx = Number(btn.dataset.acIndex);
+        if (idx !== this.selectedIndex) {
+          this.selectedIndex = idx;
+          this.popupEl.querySelectorAll('.ac-item').forEach((el, j) => {
+            el.classList.toggle('is-selected', j === idx);
+            el.setAttribute('aria-selected', j === idx ? 'true' : 'false');
+          });
+        }
+      });
+    });
+
+    const selectedEl = this.popupEl.querySelector<HTMLElement>('.ac-item.is-selected');
+    selectedEl?.scrollIntoView({ block: 'nearest' });
+  }
+
+  private positionPopup(): void {
+    const cursor = this.textarea.selectionStart;
+    const before = this.textarea.value.slice(0, cursor);
+    const lines = before.split('\n');
+    const lineIdx = lines.length - 1;
+    const currentLineText = lines[lineIdx];
+
+    // Account for tab stops (tab-size: 4)
+    let col = 0;
+    for (const ch of currentLineText) {
+      col += ch === '\t' ? 4 - (col % 4) : 1;
+    }
+
+    const probeW = this.measureEl.getBoundingClientRect().width;
+    const charW = probeW > 0 ? probeW / 10 : 8.1;
+
+    const stageW = this.stageEl.clientWidth;
+    const stageH = this.stageEl.clientHeight;
+    const popupW = Math.min(310, Math.max(220, stageW - 16));
+    this.popupEl.style.width = `${popupW}px`;
+
+    const rawLeft = PAD_LEFT_PX + col * charW - this.textarea.scrollLeft;
+    const clampedLeft = Math.max(6, Math.min(rawLeft, stageW - popupW - 8));
+
+    const popupH = Math.min(230, this.popupEl.offsetHeight || 190);
+    const belowTop = PAD_TOP_PX + (lineIdx + 1) * LINE_HEIGHT_PX - this.textarea.scrollTop + 2;
+    const aboveTop = PAD_TOP_PX + lineIdx * LINE_HEIGHT_PX - this.textarea.scrollTop - popupH - 4;
+
+    const finalTop =
+      belowTop + popupH <= stageH - 4 || aboveTop < 4
+        ? Math.max(4, Math.min(belowTop, stageH - popupH - 4))
+        : aboveTop;
+
+    this.popupEl.style.left = `${Math.round(clampedLeft)}px`;
+    this.popupEl.style.top = `${Math.round(finalTop)}px`;
+  }
+
+  private escapeHtml(str: string): string {
+    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
   setLanguage(lang: LanguageId): void {
     this.lang = lang;
+    this.closeAutocomplete();
     this.render();
   }
 
@@ -139,6 +372,7 @@ export class CodeEditor {
     this.textarea.value = code;
     this.activeLine = null;
     this.errorLine = null;
+    this.closeAutocomplete();
     this.render();
   }
 
@@ -150,11 +384,17 @@ export class CodeEditor {
     const start = this.textarea.selectionStart;
     const end = this.textarea.selectionEnd;
     const val = this.textarea.value;
-    const needsNewlineBefore = start > 0 && val[start - 1] !== '\n' && val[start - 1] !== ' ' && val[start - 1] !== '(' && val[start - 1] !== '!';
+    const needsNewlineBefore =
+      start > 0 &&
+      val[start - 1] !== '\n' &&
+      val[start - 1] !== ' ' &&
+      val[start - 1] !== '(' &&
+      val[start - 1] !== '!';
     const text = (needsNewlineBefore ? '\n' : '') + snippet;
     this.textarea.value = val.slice(0, start) + text + val.slice(end);
     this.textarea.focus();
     this.textarea.selectionStart = this.textarea.selectionEnd = start + text.length;
+    this.closeAutocomplete();
     this.render();
     this.callbacks.onChange?.(this.textarea.value);
   }

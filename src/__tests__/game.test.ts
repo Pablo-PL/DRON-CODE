@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CAMPAIGN_LEVELS, getLevelById } from '../levels/campaign';
 import { executeProgram } from '../lang';
 import { LocalAuthStorage, sha256Hex } from '../auth/storage';
+import { applyCompletion, getCompletions } from '../lang/autocomplete';
 import { LanguageId } from '../types';
 
 function createMemoryStorage() {
@@ -377,3 +378,44 @@ describe('LocalAuthStorage (login + password only)', () => {
     expect(current?.progress['ch1-1'].completed).toBe(true);
   });
 });
+
+describe('Code Autocomplete', () => {
+  it('suggests drone methods immediately on `drone.` and filters on `drone.m`', () => {
+    const allPy = getCompletions('drone.', 6, 'python');
+    expect(allPy).not.toBeNull();
+    expect(allPy!.items.length).toBeGreaterThan(5);
+
+    const mPy = getCompletions('drone.m', 7, 'python');
+    expect(mPy).not.toBeNull();
+    expect(mPy!.items[0].label).toBe('move()');
+
+    const applied = applyCompletion('drone.m', mPy!, mPy!.items[0]);
+    expect(applied.nextCode).toBe('drone.move()');
+  });
+
+  it('suggests idiomatic methods across C, Java, and JavaScript', () => {
+    const cMatch = getCompletions('drone_t', 7, 'c');
+    expect(cMatch?.items.some((i) => i.label === 'drone_turn_right();')).toBe(true);
+    expect(cMatch?.items.some((i) => i.label === 'drone_turn_left();')).toBe(true);
+
+    const javaMatch = getCompletions('drone.turn', 10, 'java');
+    expect(javaMatch?.items.some((i) => i.label === 'turnRight();')).toBe(true);
+    expect(javaMatch?.items.some((i) => i.label === 'turnLeft();')).toBe(true);
+
+    const jsConsole = getCompletions('console.l', 9, 'javascript');
+    expect(jsConsole?.items[0].label).toBe('log(...);');
+  });
+
+  it('extracts user-defined helper functions and ignores comments/strings', () => {
+    const src = 'def safe_move(n):\n    drone.move()\nsa';
+    const match = getCompletions(src, src.length, 'python');
+    expect(match?.items.some((i) => i.label === 'safe_move(n)')).toBe(true);
+
+    const inComment = getCompletions('# drone.m', 9, 'python');
+    expect(inComment).toBeNull();
+
+    const inString = getCompletions('print("drone.m', 14, 'python');
+    expect(inString).toBeNull();
+  });
+});
+

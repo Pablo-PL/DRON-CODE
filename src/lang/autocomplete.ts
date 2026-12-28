@@ -1,0 +1,410 @@
+import { LanguageId } from '../types';
+
+export type CompletionKind = 'Akcja' | 'Czujnik' | 'Składnia' | 'Funkcja';
+
+export interface CompletionItem {
+  label: string;
+  /** Text to insert; optional `$0` marks final cursor position. */
+  insertText: string;
+  kind: CompletionKind;
+  detail: string;
+  /** Optional priority boost (lower sorts earlier). */
+  sortOrder?: number;
+}
+
+export interface CompletionMatch {
+  items: CompletionItem[];
+  replaceStart: number;
+  replaceEnd: number;
+  query: string;
+}
+
+interface MemberCatalog {
+  actions: CompletionItem[];
+  sensors: CompletionItem[];
+  globals: CompletionItem[];
+}
+
+const PYTHON_CATALOG: MemberCatalog = {
+  actions: [
+    { label: 'move()', insertText: 'move()', kind: 'Akcja', detail: 'Lot o 1 pole naprzód' },
+    { label: 'turn_right()', insertText: 'turn_right()', kind: 'Akcja', detail: 'Obrót w prawo (90°)' },
+    { label: 'turn_left()', insertText: 'turn_left()', kind: 'Akcja', detail: 'Obrót w lewo (90°)' },
+    { label: 'pickup()', insertText: 'pickup()', kind: 'Akcja', detail: 'Podnieś paczkę z pola' },
+    { label: 'drop()', insertText: 'drop()', kind: 'Akcja', detail: 'Odłóż paczkę na strefie' },
+    { label: 'activate()', insertText: 'activate()', kind: 'Akcja', detail: 'Aktywuj przełącznik bramy' },
+    { label: 'charge()', insertText: 'charge()', kind: 'Akcja', detail: 'Naładuj baterię na stacji' },
+    { label: 'wait()', insertText: 'wait()', kind: 'Akcja', detail: 'Zawieś drona na 1 turę' },
+    { label: 'scan()', insertText: 'scan()', kind: 'Akcja', detail: 'Skanuj pole przed dronem' },
+  ],
+  sensors: [
+    { label: 'front_clear()', insertText: 'front_clear()', kind: 'Czujnik', detail: 'Czy pole z przodu jest wolne?' },
+    { label: 'right_clear()', insertText: 'right_clear()', kind: 'Czujnik', detail: 'Czy pole po prawej jest wolne?' },
+    { label: 'left_clear()', insertText: 'left_clear()', kind: 'Czujnik', detail: 'Czy pole po lewej jest wolne?' },
+    { label: 'laser_ahead()', insertText: 'laser_ahead()', kind: 'Czujnik', detail: 'Czy laser przed dronem jest aktywny?' },
+    { label: 'at_goal()', insertText: 'at_goal()', kind: 'Czujnik', detail: 'Czy dron stoi na lądowisku?' },
+    { label: 'on_package()', insertText: 'on_package()', kind: 'Czujnik', detail: 'Czy dron stoi na paczce?' },
+    { label: 'on_dropzone()', insertText: 'on_dropzone()', kind: 'Czujnik', detail: 'Czy dron jest nad strefą zrzutu?' },
+    { label: 'on_charger()', insertText: 'on_charger()', kind: 'Czujnik', detail: 'Czy dron jest nad ładowarką?' },
+    { label: 'on_switch()', insertText: 'on_switch()', kind: 'Czujnik', detail: 'Czy dron jest nad przełącznikiem?' },
+    { label: 'carrying()', insertText: 'carrying()', kind: 'Czujnik', detail: 'Czy dron przenosi paczkę?' },
+    { label: 'battery()', insertText: 'battery()', kind: 'Czujnik', detail: 'Aktualny poziom baterii' },
+    { label: 'x()', insertText: 'x()', kind: 'Czujnik', detail: 'Współrzędna X drona' },
+    { label: 'y()', insertText: 'y()', kind: 'Czujnik', detail: 'Współrzędna Y drona' },
+    { label: 'dir()', insertText: 'dir()', kind: 'Czujnik', detail: 'Kierunek lotu (N/E/S/W)' },
+  ],
+  globals: [
+    { label: 'drone', insertText: 'drone.', kind: 'Składnia', detail: 'Obiekt sterujący dronem' },
+    { label: 'for i in range(...)', insertText: 'for i in range($0):\n    ', kind: 'Składnia', detail: 'Pętla powtarzająca N razy' },
+    { label: 'while not drone.at_goal():', insertText: 'while not drone.at_goal():\n    $0', kind: 'Składnia', detail: 'Pętla aż do lądowiska' },
+    { label: 'if ...:', insertText: 'if $0:\n    ', kind: 'Składnia', detail: 'Instrukcja warunkowa' },
+    { label: 'elif ...:', insertText: 'elif $0:\n    ', kind: 'Składnia', detail: 'Kolejny warunek' },
+    { label: 'else:', insertText: 'else:\n    $0', kind: 'Składnia', detail: 'Gałąź alternatywna' },
+    { label: 'def ...():', insertText: 'def $0():\n    ', kind: 'Składnia', detail: 'Definicja własnej funkcji' },
+    { label: 'print(...)', insertText: 'print($0)', kind: 'Funkcja', detail: 'Wypisz komunikat w konsoli' },
+    { label: 'range(...)', insertText: 'range($0)', kind: 'Funkcja', detail: 'Zakres liczb dla pętli for' },
+  ],
+};
+
+const C_CATALOG: MemberCatalog = {
+  actions: [
+    { label: 'drone_move();', insertText: 'drone_move();', kind: 'Akcja', detail: 'Lot o 1 pole naprzód' },
+    { label: 'drone_turn_right();', insertText: 'drone_turn_right();', kind: 'Akcja', detail: 'Obrót w prawo (90°)' },
+    { label: 'drone_turn_left();', insertText: 'drone_turn_left();', kind: 'Akcja', detail: 'Obrót w lewo (90°)' },
+    { label: 'drone_pickup();', insertText: 'drone_pickup();', kind: 'Akcja', detail: 'Podnieś paczkę z pola' },
+    { label: 'drone_drop();', insertText: 'drone_drop();', kind: 'Akcja', detail: 'Odłóż paczkę na strefie' },
+    { label: 'drone_activate();', insertText: 'drone_activate();', kind: 'Akcja', detail: 'Aktywuj przełącznik bramy' },
+    { label: 'drone_charge();', insertText: 'drone_charge();', kind: 'Akcja', detail: 'Naładuj baterię na stacji' },
+    { label: 'drone_wait();', insertText: 'drone_wait();', kind: 'Akcja', detail: 'Zawieś drona na 1 turę' },
+    { label: 'drone_scan();', insertText: 'drone_scan();', kind: 'Akcja', detail: 'Skanuj pole przed dronem' },
+  ],
+  sensors: [
+    { label: 'front_clear()', insertText: 'front_clear()', kind: 'Czujnik', detail: 'Czy pole z przodu jest wolne?' },
+    { label: 'right_clear()', insertText: 'right_clear()', kind: 'Czujnik', detail: 'Czy pole po prawej jest wolne?' },
+    { label: 'left_clear()', insertText: 'left_clear()', kind: 'Czujnik', detail: 'Czy pole po lewej jest wolne?' },
+    { label: 'laser_ahead()', insertText: 'laser_ahead()', kind: 'Czujnik', detail: 'Czy laser przed dronem jest aktywny?' },
+    { label: 'at_goal()', insertText: 'at_goal()', kind: 'Czujnik', detail: 'Czy dron stoi na lądowisku?' },
+    { label: 'on_package()', insertText: 'on_package()', kind: 'Czujnik', detail: 'Czy dron stoi na paczce?' },
+    { label: 'on_dropzone()', insertText: 'on_dropzone()', kind: 'Czujnik', detail: 'Czy dron jest nad strefą zrzutu?' },
+    { label: 'on_charger()', insertText: 'on_charger()', kind: 'Czujnik', detail: 'Czy dron jest nad ładowarką?' },
+    { label: 'on_switch()', insertText: 'on_switch()', kind: 'Czujnik', detail: 'Czy dron jest nad przełącznikiem?' },
+    { label: 'is_carrying()', insertText: 'is_carrying()', kind: 'Czujnik', detail: 'Czy dron przenosi paczkę?' },
+    { label: 'get_battery()', insertText: 'get_battery()', kind: 'Czujnik', detail: 'Aktualny poziom baterii' },
+    { label: 'get_x()', insertText: 'get_x()', kind: 'Czujnik', detail: 'Współrzędna X drona' },
+    { label: 'get_y()', insertText: 'get_y()', kind: 'Czujnik', detail: 'Współrzędna Y drona' },
+  ],
+  globals: [
+    { label: 'for (int i = 0; i < n; i++)', insertText: 'for (int i = 0; i < $0; i++) {\n    \n}', kind: 'Składnia', detail: 'Pętla for w C' },
+    { label: 'while (!at_goal())', insertText: 'while (!at_goal()) {\n    $0\n}', kind: 'Składnia', detail: 'Pętla aż do lądowiska' },
+    { label: 'if (...)', insertText: 'if ($0) {\n    \n}', kind: 'Składnia', detail: 'Instrukcja warunkowa' },
+    { label: 'else if (...)', insertText: 'else if ($0) {\n    \n}', kind: 'Składnia', detail: 'Kolejny warunek' },
+    { label: 'printf(...);', insertText: 'printf("$0");', kind: 'Funkcja', detail: 'Wypisz tekst w konsoli' },
+    { label: 'void ...()', insertText: 'void $0() {\n    \n}', kind: 'Składnia', detail: 'Definicja funkcji pomocniczej' },
+  ],
+};
+
+const JAVA_CATALOG: MemberCatalog = {
+  actions: [
+    { label: 'move();', insertText: 'move();', kind: 'Akcja', detail: 'Lot o 1 pole naprzód' },
+    { label: 'turnRight();', insertText: 'turnRight();', kind: 'Akcja', detail: 'Obrót w prawo (90°)' },
+    { label: 'turnLeft();', insertText: 'turnLeft();', kind: 'Akcja', detail: 'Obrót w lewo (90°)' },
+    { label: 'pickup();', insertText: 'pickup();', kind: 'Akcja', detail: 'Podnieś paczkę z pola' },
+    { label: 'drop();', insertText: 'drop();', kind: 'Akcja', detail: 'Odłóż paczkę na strefie' },
+    { label: 'activate();', insertText: 'activate();', kind: 'Akcja', detail: 'Aktywuj przełącznik bramy' },
+    { label: 'charge();', insertText: 'charge();', kind: 'Akcja', detail: 'Naładuj baterię na stacji' },
+    { label: 'waitTurn();', insertText: 'waitTurn();', kind: 'Akcja', detail: 'Zawieś drona na 1 turę' },
+    { label: 'scan();', insertText: 'scan();', kind: 'Akcja', detail: 'Skanuj pole przed dronem' },
+  ],
+  sensors: [
+    { label: 'frontClear()', insertText: 'frontClear()', kind: 'Czujnik', detail: 'Czy pole z przodu jest wolne?' },
+    { label: 'rightClear()', insertText: 'rightClear()', kind: 'Czujnik', detail: 'Czy pole po prawej jest wolne?' },
+    { label: 'leftClear()', insertText: 'leftClear()', kind: 'Czujnik', detail: 'Czy pole po lewej jest wolne?' },
+    { label: 'laserAhead()', insertText: 'laserAhead()', kind: 'Czujnik', detail: 'Czy laser przed dronem jest aktywny?' },
+    { label: 'atGoal()', insertText: 'atGoal()', kind: 'Czujnik', detail: 'Czy dron stoi na lądowisku?' },
+    { label: 'onPackage()', insertText: 'onPackage()', kind: 'Czujnik', detail: 'Czy dron stoi na paczce?' },
+    { label: 'onDropzone()', insertText: 'onDropzone()', kind: 'Czujnik', detail: 'Czy dron jest nad strefą zrzutu?' },
+    { label: 'onCharger()', insertText: 'onCharger()', kind: 'Czujnik', detail: 'Czy dron jest nad ładowarką?' },
+    { label: 'onSwitch()', insertText: 'onSwitch()', kind: 'Czujnik', detail: 'Czy dron jest nad przełącznikiem?' },
+    { label: 'isCarrying()', insertText: 'isCarrying()', kind: 'Czujnik', detail: 'Czy dron przenosi paczkę?' },
+    { label: 'getBattery()', insertText: 'getBattery()', kind: 'Czujnik', detail: 'Aktualny poziom baterii' },
+    { label: 'getX()', insertText: 'getX()', kind: 'Czujnik', detail: 'Współrzędna X drona' },
+    { label: 'getY()', insertText: 'getY()', kind: 'Czujnik', detail: 'Współrzędna Y drona' },
+  ],
+  globals: [
+    { label: 'drone', insertText: 'drone.', kind: 'Składnia', detail: 'Obiekt sterujący dronem' },
+    { label: 'for (int i = 0; i < n; i++)', insertText: 'for (int i = 0; i < $0; i++) {\n    \n}', kind: 'Składnia', detail: 'Pętla for w Javie' },
+    { label: 'while (!drone.atGoal())', insertText: 'while (!drone.atGoal()) {\n    $0\n}', kind: 'Składnia', detail: 'Pętla aż do lądowiska' },
+    { label: 'if (...)', insertText: 'if ($0) {\n    \n}', kind: 'Składnia', detail: 'Instrukcja warunkowa' },
+    { label: 'System.out.println(...);', insertText: 'System.out.println($0);', kind: 'Funkcja', detail: 'Wypisz komunikat w konsoli' },
+    { label: 'static void ...()', insertText: 'static void $0() {\n    \n}', kind: 'Składnia', detail: 'Metoda pomocnicza' },
+  ],
+};
+
+const JS_CATALOG: MemberCatalog = {
+  actions: [
+    { label: 'move();', insertText: 'move();', kind: 'Akcja', detail: 'Lot o 1 pole naprzód' },
+    { label: 'turnRight();', insertText: 'turnRight();', kind: 'Akcja', detail: 'Obrót w prawo (90°)' },
+    { label: 'turnLeft();', insertText: 'turnLeft();', kind: 'Akcja', detail: 'Obrót w lewo (90°)' },
+    { label: 'pickup();', insertText: 'pickup();', kind: 'Akcja', detail: 'Podnieś paczkę z pola' },
+    { label: 'drop();', insertText: 'drop();', kind: 'Akcja', detail: 'Odłóż paczkę na strefie' },
+    { label: 'activate();', insertText: 'activate();', kind: 'Akcja', detail: 'Aktywuj przełącznik bramy' },
+    { label: 'charge();', insertText: 'charge();', kind: 'Akcja', detail: 'Naładuj baterię na stacji' },
+    { label: 'wait();', insertText: 'wait();', kind: 'Akcja', detail: 'Zawieś drona na 1 turę' },
+    { label: 'scan();', insertText: 'scan();', kind: 'Akcja', detail: 'Skanuj pole przed dronem' },
+  ],
+  sensors: [
+    { label: 'frontClear()', insertText: 'frontClear()', kind: 'Czujnik', detail: 'Czy pole z przodu jest wolne?' },
+    { label: 'rightClear()', insertText: 'rightClear()', kind: 'Czujnik', detail: 'Czy pole po prawej jest wolne?' },
+    { label: 'leftClear()', insertText: 'leftClear()', kind: 'Czujnik', detail: 'Czy pole po lewej jest wolne?' },
+    { label: 'laserAhead()', insertText: 'laserAhead()', kind: 'Czujnik', detail: 'Czy laser przed dronem jest aktywny?' },
+    { label: 'atGoal()', insertText: 'atGoal()', kind: 'Czujnik', detail: 'Czy dron stoi na lądowisku?' },
+    { label: 'onPackage()', insertText: 'onPackage()', kind: 'Czujnik', detail: 'Czy dron stoi na paczce?' },
+    { label: 'onDropzone()', insertText: 'onDropzone()', kind: 'Czujnik', detail: 'Czy dron jest nad strefą zrzutu?' },
+    { label: 'onCharger()', insertText: 'onCharger()', kind: 'Czujnik', detail: 'Czy dron jest nad ładowarką?' },
+    { label: 'onSwitch()', insertText: 'onSwitch()', kind: 'Czujnik', detail: 'Czy dron jest nad przełącznikiem?' },
+    { label: 'isCarrying()', insertText: 'isCarrying()', kind: 'Czujnik', detail: 'Czy dron przenosi paczkę?' },
+    { label: 'battery()', insertText: 'battery()', kind: 'Czujnik', detail: 'Aktualny poziom baterii' },
+    { label: 'x()', insertText: 'x()', kind: 'Czujnik', detail: 'Współrzędna X drona' },
+    { label: 'y()', insertText: 'y()', kind: 'Czujnik', detail: 'Współrzędna Y drona' },
+  ],
+  globals: [
+    { label: 'drone', insertText: 'drone.', kind: 'Składnia', detail: 'Obiekt sterujący dronem' },
+    { label: 'for (let i = 0; i < n; i++)', insertText: 'for (let i = 0; i < $0; i++) {\n  \n}', kind: 'Składnia', detail: 'Pętla for w JS' },
+    { label: 'while (!drone.atGoal())', insertText: 'while (!drone.atGoal()) {\n  $0\n}', kind: 'Składnia', detail: 'Pętla aż do lądowiska' },
+    { label: 'if (...)', insertText: 'if ($0) {\n  \n}', kind: 'Składnia', detail: 'Instrukcja warunkowa' },
+    { label: 'console.log(...);', insertText: 'console.log($0);', kind: 'Funkcja', detail: 'Wypisz komunikat w konsoli' },
+    { label: 'function ...()', insertText: 'function $0() {\n  \n}', kind: 'Składnia', detail: 'Definicja funkcji pomocniczej' },
+  ],
+};
+
+function getCatalog(lang: LanguageId): MemberCatalog {
+  switch (lang) {
+    case 'python':
+      return PYTHON_CATALOG;
+    case 'c':
+      return C_CATALOG;
+    case 'java':
+      return JAVA_CATALOG;
+    case 'javascript':
+      return JS_CATALOG;
+  }
+}
+
+/**
+ * Extracts user-defined functions from the current editor buffer so custom helpers
+ * (e.g. `def safe_move(n):`, `void go(int n)`, `function step()`) also appear in autocomplete.
+ */
+function extractUserFunctions(code: string, lang: LanguageId): CompletionItem[] {
+  const found = new Map<string, string>();
+  let re: RegExp;
+  if (lang === 'python') {
+    re = /^\s*def\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)/gm;
+  } else if (lang === 'javascript') {
+    re = /\bfunction\s+([a-zA-Z_$]\w*)\s*\(([^)]*)\)/gm;
+  } else {
+    re = /\b(?:void|int|bool|boolean|double|float|String)\s+([a-zA-Z_]\w*)\s*\(([^)]*)\)\s*\{/gm;
+  }
+
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(code)) !== null) {
+    const name = m[1];
+    if (name === 'main') continue;
+    const params = m[2].trim();
+    if (!found.has(name)) {
+      found.set(name, params);
+    }
+  }
+
+  const semi = lang === 'python' ? '' : ';';
+  return Array.from(found.entries()).map(([name, params]) => ({
+    label: `${name}(${params})`,
+    insertText: params ? `${name}($0)${semi}` : `${name}()${semi}`,
+    kind: 'Funkcja',
+    detail: 'Twoja funkcja z tego pliku',
+  }));
+}
+
+function isInsideCommentOrString(lineBeforeCursor: string, lang: LanguageId): boolean {
+  let quote: string | null = null;
+  for (let i = 0; i < lineBeforeCursor.length; i++) {
+    const ch = lineBeforeCursor[i];
+    if (quote) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || (lang === 'javascript' && ch === '`')) {
+      quote = ch;
+      continue;
+    }
+    if (lang === 'python' && ch === '#') return true;
+    if (lang !== 'python' && ch === '/' && lineBeforeCursor[i + 1] === '/') return true;
+  }
+  return quote !== null;
+}
+
+function scoreMatch(label: string, query: string): number | null {
+  if (!query) return 0;
+  const l = label.toLowerCase();
+  const q = query.toLowerCase();
+  if (l.startsWith(q)) return 0;
+  // Match after underscore or camelCase boundary (e.g. "left" matches "turn_left" / "turnLeft")
+  const idx = l.indexOf(q);
+  if (idx !== -1) return 10 + idx;
+  // Subsequence fuzzy match (e.g. "tr" -> "turn_right")
+  let qi = 0;
+  for (let i = 0; i < l.length && qi < q.length; i++) {
+    if (l[i] === q[qi]) qi++;
+  }
+  if (qi === q.length) return 40;
+  return null;
+}
+
+function rankItems(candidates: CompletionItem[], query: string): CompletionItem[] {
+  const scored: { item: CompletionItem; score: number }[] = [];
+  for (const item of candidates) {
+    const s = scoreMatch(item.label, query);
+    if (s !== null) {
+      scored.push({ item, score: s + (item.sortOrder ?? 0) });
+    }
+  }
+  scored.sort((a, b) => a.score - b.score || a.item.label.localeCompare(b.item.label));
+  return scored.slice(0, 10).map((s) => s.item);
+}
+
+/**
+ * Computes context-aware autocomplete suggestions at the given cursor offset.
+ * Triggers immediately after `drone.` (even with 0 typed chars), after `console.` / `System.out.`,
+ * or when typing >= 1 identifier character (`manual=true` shows full catalog even at empty prefix).
+ */
+export function getCompletions(
+  code: string,
+  cursorPos: number,
+  lang: LanguageId,
+  manual = false
+): CompletionMatch | null {
+  const lineStart = code.lastIndexOf('\n', cursorPos - 1) + 1;
+  const lineBefore = code.slice(lineStart, cursorPos);
+
+  if (isInsideCommentOrString(lineBefore, lang)) return null;
+
+  const catalog = getCatalog(lang);
+
+  // 1. Member access: `drone.` or `drone.m` (also works gracefully in C if user types `drone.`)
+  const memberMatch = lineBefore.match(/\b(drone|console|System\.out|System)\.([a-zA-Z0-9_]*)$/);
+  if (memberMatch) {
+    const obj = memberMatch[1];
+    const query = memberMatch[2];
+    const replaceStart = cursorPos - query.length;
+
+    if (obj === 'drone') {
+      const members =
+        lang === 'c'
+          ? [...PYTHON_CATALOG.actions, ...PYTHON_CATALOG.sensors]
+          : [...catalog.actions, ...catalog.sensors];
+      const items = rankItems(members, query);
+      return items.length > 0 ? { items, replaceStart, replaceEnd: cursorPos, query } : null;
+    }
+
+    if (obj === 'console' && lang === 'javascript') {
+      const items = rankItems(
+        [{ label: 'log(...);', insertText: 'log($0);', kind: 'Funkcja', detail: 'Wypisz komunikat w konsoli' }],
+        query
+      );
+      return items.length > 0 ? { items, replaceStart, replaceEnd: cursorPos, query } : null;
+    }
+
+    if (obj === 'System' && lang === 'java') {
+      const items = rankItems(
+        [{ label: 'out.println(...);', insertText: 'out.println($0);', kind: 'Funkcja', detail: 'Wypisz linię w konsoli' }],
+        query
+      );
+      return items.length > 0 ? { items, replaceStart, replaceEnd: cursorPos, query } : null;
+    }
+
+    if (obj === 'System.out' && lang === 'java') {
+      const items = rankItems(
+        [
+          { label: 'println(...);', insertText: 'println($0);', kind: 'Funkcja', detail: 'Wypisz linię w konsoli' },
+          { label: 'print(...);', insertText: 'print($0);', kind: 'Funkcja', detail: 'Wypisz tekst w konsoli' },
+        ],
+        query
+      );
+      return items.length > 0 ? { items, replaceStart, replaceEnd: cursorPos, query } : null;
+    }
+
+    return null;
+  }
+
+  // 2. Top-level / identifier prefix completion
+  const wordMatch = lineBefore.match(/([a-zA-Z_][a-zA-Z0-9_]*)$/);
+  const query = wordMatch ? wordMatch[1] : '';
+
+  if (!manual && query.length < 2) {
+    return null;
+  }
+
+  const replaceStart = cursorPos - query.length;
+  const userFns = extractUserFunctions(code, lang);
+
+  let pool: CompletionItem[];
+  if (lang === 'c') {
+    pool = [...catalog.actions, ...catalog.sensors, ...userFns, ...catalog.globals];
+  } else {
+    // Also expose `drone.<method>` shortcuts when typing bare names like `front` or `move`
+    const prefixedDrone: CompletionItem[] = [...catalog.actions, ...catalog.sensors].map((it) => ({
+      ...it,
+      label: `drone.${it.label}`,
+      insertText: `drone.${it.insertText}`,
+      sortOrder: 3,
+    }));
+    pool = [...catalog.globals, ...userFns, ...prefixedDrone];
+  }
+
+  const items = rankItems(pool, query);
+  // Don't pop up if the user already finished typing the exact single match
+  if (!manual && items.length === 1 && items[0].label.replace(/[();]/g, '') === query) {
+    return null;
+  }
+
+  return items.length > 0 ? { items, replaceStart, replaceEnd: cursorPos, query } : null;
+}
+
+/**
+ * Applies a chosen completion item cleanly, respecting line indentation and `$0` cursor marker.
+ */
+export function applyCompletion(
+  code: string,
+  match: CompletionMatch,
+  item: CompletionItem
+): { nextCode: string; nextCursor: number } {
+  const lineStart = code.lastIndexOf('\n', match.replaceStart - 1) + 1;
+  const indentMatch = code.slice(lineStart, match.replaceStart).match(/^[ \t]*/);
+  const baseIndent = indentMatch ? indentMatch[0] : '';
+
+  // Avoid duplicate `()` if user's cursor is already right before `(`
+  let insertion = item.insertText;
+  const after = code.slice(match.replaceEnd);
+  if (after.startsWith('(') && insertion.endsWith('()')) {
+    insertion = insertion.slice(0, -2);
+  } else if (after.startsWith('(') && insertion.endsWith('();')) {
+    insertion = insertion.slice(0, -3);
+  }
+
+  // Re-indent multi-line snippets to current line indent
+  if (insertion.includes('\n')) {
+    insertion = insertion.replace(/\n/g, `\n${baseIndent}`);
+  }
+
+  const cursorMarkerIdx = insertion.indexOf('$0');
+  const cleanInsertion = cursorMarkerIdx >= 0 ? insertion.replace('$0', '') : insertion;
+
+  const nextCode = code.slice(0, match.replaceStart) + cleanInsertion + after;
+  const nextCursor =
+    match.replaceStart + (cursorMarkerIdx >= 0 ? cursorMarkerIdx : cleanInsertion.length);
+
+  return { nextCode, nextCursor };
+}
