@@ -6,6 +6,8 @@ import { DroneScene } from '../scene3d/DroneScene';
 import { CodeEditor } from './CodeEditor';
 import { authStorage } from '../auth/storage';
 
+type InfoTab = 'brief' | 'api' | 'hint';
+
 export class DronGameApp {
   private root: HTMLElement;
   private user: UserProfile | null = null;
@@ -19,29 +21,39 @@ export class DronGameApp {
   private isPaused = false;
   private speed = 1;
   private authMode: 'login' | 'register' = 'login';
+  private activeInfoTab: InfoTab = 'brief';
+  private infoCollapsed = false;
+  private consoleCollapsed = false;
 
   // Cached DOM references
   private missionBtnEl!: HTMLButtonElement;
   private langBtns = new Map<LanguageId, HTMLButtonElement>();
-  private userPillEl!: HTMLElement;
+  private userNameEl!: HTMLElement;
+  private userStarsEl!: HTMLElement;
+  private infoBodyEl!: HTMLElement;
+  private infoCollapseBtn!: HTMLButtonElement;
+  private briefSectionEl!: HTMLElement;
+  private apiSectionEl!: HTMLElement;
+  private hintSectionEl!: HTMLElement;
   private briefChapterEl!: HTMLElement;
   private briefTargetsEl!: HTMLElement;
   private briefDescEl!: HTMLElement;
-  private hintBoxEl!: HTMLElement;
+  private hintTextEl!: HTMLElement;
   private fileLabelEl!: HTMLElement;
-  private apiDrawerEl!: HTMLElement;
+  private consolePanelEl!: HTMLElement;
   private consoleBodyEl!: HTMLElement;
+  private consoleToggleBtn!: HTMLButtonElement;
   private runBtnEl!: HTMLButtonElement;
   private pauseBtnEl!: HTMLButtonElement;
   private stepBtnEl!: HTMLButtonElement;
   private hudDirEl!: HTMLElement;
   private hudStepsEl!: HTMLElement;
-  private hudBatteryChipEl!: HTMLElement;
+  private hudBatteryItemEl!: HTMLElement;
   private hudBatteryTextEl!: HTMLElement;
   private hudBatteryFillEl!: HTMLElement;
-  private hudCargoChipEl!: HTMLElement;
+  private hudCargoItemEl!: HTMLElement;
   private hudCargoTextEl!: HTMLElement;
-  private outcomeBannerEl!: HTMLElement;
+  private outcomeDockEl!: HTMLElement;
   private campaignBackdropEl!: HTMLElement;
   private campaignBodyEl!: HTMLElement;
   private authOverlayEl!: HTMLElement;
@@ -58,7 +70,6 @@ export class DronGameApp {
     this.initSceneAndEditor();
     this.bindUIEvents();
 
-    // Restore session if logged in, otherwise show login card over the live 3D hangar
     const existing = authStorage.getCurrentUser();
     if (existing) {
       this.onAuthenticated(existing);
@@ -71,144 +82,149 @@ export class DronGameApp {
   private renderShell(): void {
     this.root.innerHTML = `
       <header class="topbar">
-        <div class="topbar-left">
-          <div class="brand">
-            <div class="brand-mark">D3</div>
-            <h1 class="brand-title">DRON<span>//CODE</span></h1>
-          </div>
+        <div class="topbar-group">
+          <h1 class="brand-title">DronLab</h1>
+          <span class="topbar-sep" aria-hidden="true"></span>
           <button id="btn-mission-picker" class="mission-picker-btn" type="button" title="Wybierz misję z kampanii">
-            <span class="mission-badge" id="topbar-level-num">1.1</span>
-            <span class="mission-picker-name" id="topbar-level-name">Pierwszy Start</span>
-            <span class="mission-picker-chevron">▼</span>
+            <span class="mission-num" id="topbar-level-num">1.1</span>
+            <span class="mission-name" id="topbar-level-name">Pierwszy Start</span>
+            <span class="mission-caret" aria-hidden="true">▾</span>
           </button>
         </div>
 
-        <div class="topbar-center">
-          <div class="lang-switcher" role="group" aria-label="Wybór języka programowania">
-            ${LANGUAGES.map(
-              (l) =>
-                `<button id="lang-btn-${l.id}" class="lang-btn" data-lang="${l.id}" type="button">${l.label}</button>`
-            ).join('')}
-          </div>
-        </div>
+        <nav class="lang-switcher" aria-label="Wybór języka programowania">
+          ${LANGUAGES.map(
+            (l) =>
+              `<button id="lang-btn-${l.id}" class="lang-btn" data-lang="${l.id}" type="button">${l.label}</button>`
+          ).join('')}
+        </nav>
 
-        <div class="topbar-right">
-          <div id="user-pill" class="user-pill">
-            <span class="user-stars" id="user-stars-total">★ 0/36</span>
-            <span class="user-name" id="user-display-name">Gość</span>
-          </div>
-          <button id="btn-logout" class="btn-ghost-sm" type="button">Wyloguj</button>
+        <div class="topbar-group topbar-user">
+          <span class="user-stars" id="user-stars-total" title="Zdobyte gwiazdki">★ 0/36</span>
+          <span class="user-name" id="user-display-name">Gość</span>
+          <button id="btn-logout" class="btn-subtle" type="button">Wyloguj</button>
         </div>
       </header>
 
-      <main class="workspace">
-        <section class="pane-left" id="pane-left">
-          <div class="mission-brief">
-            <div class="mission-brief-top">
-              <span class="mission-chapter-label" id="brief-chapter">Rozdział 1 — Podstawy Lotu</span>
-              <div class="star-targets" id="brief-targets"></div>
+      <main class="workspace" id="workspace">
+        <section class="pane-left" id="pane-left" aria-label="Edytor kodu i opis misji">
+          <div class="info-panel" id="info-panel">
+            <div class="info-tabs-bar">
+              <div class="info-tabs" role="tablist">
+                <button class="info-tab is-active" data-info-tab="brief" role="tab" type="button">Zadanie</button>
+                <button class="info-tab" data-info-tab="api" role="tab" type="button">Komendy</button>
+                <button class="info-tab" data-info-tab="hint" role="tab" type="button">Podpowiedź</button>
+              </div>
+              <div class="info-tabs-right">
+                <span class="file-indicator" id="editor-file-label">mission_1_1.py</span>
+                <button id="btn-toggle-info" class="btn-icon-text" type="button" title="Zwiń lub rozwiń panel opisu">Zwiń</button>
+              </div>
             </div>
-            <p class="mission-desc" id="brief-desc"></p>
-            <div class="mission-brief-actions">
-              <button id="btn-toggle-hint" class="btn-ghost-sm" type="button">Podpowiedź</button>
-              <button id="btn-open-campaign-inline" class="btn-ghost-sm" type="button">Wszystkie misje (12)</button>
+
+            <div class="info-body" id="info-body">
+              <div class="info-pane is-active" id="info-pane-brief">
+                <div class="brief-meta">
+                  <span class="brief-chapter" id="brief-chapter">Rozdział 1: Podstawy Lotu</span>
+                  <div class="brief-targets" id="brief-targets"></div>
+                </div>
+                <p class="brief-desc" id="brief-desc"></p>
+              </div>
+
+              <div class="info-pane" id="info-pane-api"></div>
+
+              <div class="info-pane" id="info-pane-hint">
+                <p class="hint-text" id="hint-text"></p>
+              </div>
             </div>
-            <div class="hint-box" id="hint-box"></div>
           </div>
 
-          <div class="editor-toolbar">
-            <div class="editor-file-label" id="editor-file-label">
-              <strong>mission.py</strong>
-              <span>Ctrl+Enter aby uruchomić</span>
-            </div>
-            <div class="editor-toolbar-actions">
-              <button id="btn-api-toggle" class="btn-ghost-sm" type="button">Komendy API</button>
-              <button id="btn-reset-code" class="btn-ghost-sm" type="button">Szablon</button>
-            </div>
-          </div>
-
-          <div class="api-drawer" id="api-drawer"></div>
           <div class="editor-host" id="editor-host"></div>
 
           <div class="exec-bar">
             <div class="exec-actions">
-              <button id="btn-run" class="btn-primary" type="button">▶ Uruchom</button>
-              <button id="btn-pause" class="btn-secondary" type="button" disabled>Pauza</button>
-              <button id="btn-step" class="btn-secondary" type="button">Krok</button>
-              <button id="btn-reset-sim" class="btn-secondary" type="button">Reset</button>
+              <button id="btn-run" class="btn-primary" type="button">Uruchom</button>
+              <button id="btn-step" class="btn-outline" type="button">Krok</button>
+              <button id="btn-pause" class="btn-outline" type="button" disabled>Pauza</button>
+              <button id="btn-reset-sim" class="btn-outline" type="button">Reset</button>
             </div>
-            <div class="speed-group" role="group" aria-label="Prędkość animacji">
-              ${[1, 2, 4, 8]
-                .map(
-                  (s) =>
-                    `<button class="speed-btn${s === 1 ? ' is-active' : ''}" data-speed="${s}" type="button">${s}x</button>`
-                )
-                .join('')}
+            <div class="exec-right">
+              <div class="speed-group" role="group" aria-label="Prędkość symulacji">
+                ${[1, 2, 4, 8]
+                  .map(
+                    (s) =>
+                      `<button class="speed-btn${s === 1 ? ' is-active' : ''}" data-speed="${s}" type="button">${s}x</button>`
+                  )
+                  .join('')}
+              </div>
+              <button id="btn-reset-code" class="btn-subtle" type="button" title="Przywróć kod startowy">Szablon</button>
             </div>
           </div>
 
-          <div class="console-panel">
+          <div class="console-panel" id="console-panel">
             <div class="console-header">
-              <span>Konsola telemetrii</span>
-              <button id="btn-clear-console" class="btn-ghost-sm" type="button" style="padding:2px 7px;font-size:10.5px;">Wyczyść</button>
+              <button id="btn-toggle-console" class="console-toggle" type="button">Konsola ▾</button>
+              <button id="btn-clear-console" class="btn-link" type="button">Wyczyść</button>
             </div>
             <div class="console-body" id="console-body"></div>
           </div>
         </section>
 
-        <div class="splitter" id="workspace-splitter" title="Przeciągnij, aby zmienić szerokość panelu"></div>
+        <div class="splitter" id="workspace-splitter" role="separator" aria-orientation="vertical" title="Przeciągnij, aby zmienić proporcję okien"></div>
 
-        <section class="pane-right">
-          <div class="viewport-canvas" id="viewport-3d"></div>
+        <section class="pane-right" aria-label="Podgląd 3D komory testowej">
+          <div class="viewport-bar">
+            <div class="telemetry-strip">
+              <div class="telemetry-item">
+                <span class="telemetry-key">Kurs</span>
+                <strong id="hud-dir">E</strong>
+              </div>
+              <div class="telemetry-item">
+                <span class="telemetry-key">Kroki</span>
+                <strong id="hud-steps">0</strong>
+              </div>
+              <div class="telemetry-item" id="hud-battery-item">
+                <span class="telemetry-key">Bateria</span>
+                <div class="battery-bar"><div class="battery-fill" id="hud-battery-fill" style="width:100%"></div></div>
+                <strong id="hud-battery-text">100%</strong>
+              </div>
+              <div class="telemetry-item" id="hud-cargo-item" style="display:none;">
+                <span class="telemetry-key">Ładunek</span>
+                <strong id="hud-cargo-text">0/0</strong>
+              </div>
+            </div>
 
-          <div class="hud-top-left">
-            <div class="hud-chip">
-              <span class="hud-chip-label">Kurs</span>
-              <span id="hud-dir">E</span>
-            </div>
-            <div class="hud-chip">
-              <span class="hud-chip-label">Kroki</span>
-              <span id="hud-steps">0</span>
-            </div>
-            <div class="hud-chip" id="hud-battery-chip">
-              <span class="hud-chip-label">Bateria</span>
-              <div class="battery-bar"><div class="battery-fill" id="hud-battery-fill" style="width:100%"></div></div>
-              <span id="hud-battery-text">∞</span>
-            </div>
-            <div class="hud-chip" id="hud-cargo-chip" style="display:none;">
-              <span class="hud-chip-label">Ładunek</span>
-              <span id="hud-cargo-text">Brak</span>
+            <div class="camera-controls">
+              <span class="camera-hint">Obrót: przeciągnij 3D</span>
+              <button id="btn-zoom-out" class="btn-cam-sq" type="button" title="Oddal kamerę" aria-label="Oddal kamerę">−</button>
+              <button id="btn-zoom-in" class="btn-cam-sq" type="button" title="Przybliż kamerę" aria-label="Przybliż kamerę">+</button>
+              <button id="btn-reset-camera" class="btn-subtle" type="button">Resetuj widok</button>
             </div>
           </div>
 
-          <div class="hud-top-right">
-            <div class="orbit-hint">Przeciągnij myszą, aby obrócić 3D • Scroll: zoom</div>
-            <button id="btn-reset-camera" class="cam-reset-btn" type="button">Resetuj kamerę</button>
+          <div class="viewport-stage">
+            <div class="viewport-canvas" id="viewport-3d"></div>
           </div>
 
-          <div class="outcome-banner" id="outcome-banner" role="status"></div>
+          <div class="outcome-dock" id="outcome-banner" role="status"></div>
         </section>
       </main>
 
-      <!-- Campaign Modal -->
       <div class="modal-backdrop" id="campaign-backdrop">
         <div class="campaign-modal" role="dialog" aria-modal="true" aria-label="Wybór misji">
           <div class="modal-head">
-            <h2>Kampania Misji — 5 Rozdziałów</h2>
+            <h2>Kampania: 5 rozdziałów (12 misji)</h2>
             <button id="btn-close-campaign" class="modal-close" type="button" aria-label="Zamknij">×</button>
           </div>
           <div class="campaign-body" id="campaign-body"></div>
         </div>
       </div>
 
-      <!-- Auth Modal (Login + Password ONLY) -->
       <div class="auth-overlay" id="auth-overlay">
-        <div class="auth-card" role="dialog" aria-modal="true" aria-label="Logowanie">
-          <div class="auth-brand">
-            <div class="brand-mark">D3</div>
-            <div class="brand-title">DRON<span>//CODE</span></div>
+        <div class="auth-card" role="dialog" aria-modal="true" aria-label="Logowanie do DronLab">
+          <div class="auth-head">
+            <h2>DronLab</h2>
+            <p class="auth-sub">Zaloguj się lub utwórz lokalne konto, aby zapisywać postęp misji i swój kod.</p>
           </div>
-          <p class="auth-sub">Zaloguj się lub utwórz konto, aby zapisywać swój kod i gwiazdki.</p>
 
           <div class="auth-tabs">
             <button id="auth-tab-login" class="auth-tab is-active" type="button">Zaloguj się</button>
@@ -222,15 +238,15 @@ export class DronGameApp {
             </div>
             <div class="form-field">
               <label for="auth-password">Hasło</label>
-              <input id="auth-password" type="password" autocomplete="current-password" placeholder="••••••••" required />
+              <input id="auth-password" type="password" autocomplete="current-password" placeholder="Minimum 4 znaki" required />
             </div>
             <p class="auth-error" id="auth-error"></p>
             <button id="auth-submit" class="btn-primary auth-submit" type="submit">Zaloguj się</button>
           </form>
 
           <div class="auth-footer">
-            <span>Tryb lokalny (HTML) • gotowe pod serwer</span>
-            <button id="btn-demo-login" class="demo-btn" type="button">Konto Demo</button>
+            <span>Zapis lokalny (HTML)</span>
+            <button id="btn-demo-login" class="btn-link" type="button">Wejdź na konto demo (pilot)</button>
           </div>
         </div>
       </div>
@@ -240,25 +256,32 @@ export class DronGameApp {
     for (const l of LANGUAGES) {
       this.langBtns.set(l.id, this.root.querySelector(`#lang-btn-${l.id}`)!);
     }
-    this.userPillEl = this.root.querySelector('#user-pill')!;
+    this.userNameEl = this.root.querySelector('#user-display-name')!;
+    this.userStarsEl = this.root.querySelector('#user-stars-total')!;
+    this.infoBodyEl = this.root.querySelector('#info-body')!;
+    this.infoCollapseBtn = this.root.querySelector('#btn-toggle-info')!;
+    this.briefSectionEl = this.root.querySelector('#info-pane-brief')!;
+    this.apiSectionEl = this.root.querySelector('#info-pane-api')!;
+    this.hintSectionEl = this.root.querySelector('#info-pane-hint')!;
     this.briefChapterEl = this.root.querySelector('#brief-chapter')!;
     this.briefTargetsEl = this.root.querySelector('#brief-targets')!;
     this.briefDescEl = this.root.querySelector('#brief-desc')!;
-    this.hintBoxEl = this.root.querySelector('#hint-box')!;
+    this.hintTextEl = this.root.querySelector('#hint-text')!;
     this.fileLabelEl = this.root.querySelector('#editor-file-label')!;
-    this.apiDrawerEl = this.root.querySelector('#api-drawer')!;
+    this.consolePanelEl = this.root.querySelector('#console-panel')!;
     this.consoleBodyEl = this.root.querySelector('#console-body')!;
+    this.consoleToggleBtn = this.root.querySelector('#btn-toggle-console')!;
     this.runBtnEl = this.root.querySelector('#btn-run')!;
     this.pauseBtnEl = this.root.querySelector('#btn-pause')!;
     this.stepBtnEl = this.root.querySelector('#btn-step')!;
     this.hudDirEl = this.root.querySelector('#hud-dir')!;
     this.hudStepsEl = this.root.querySelector('#hud-steps')!;
-    this.hudBatteryChipEl = this.root.querySelector('#hud-battery-chip')!;
+    this.hudBatteryItemEl = this.root.querySelector('#hud-battery-item')!;
     this.hudBatteryTextEl = this.root.querySelector('#hud-battery-text')!;
     this.hudBatteryFillEl = this.root.querySelector('#hud-battery-fill')!;
-    this.hudCargoChipEl = this.root.querySelector('#hud-cargo-chip')!;
+    this.hudCargoItemEl = this.root.querySelector('#hud-cargo-item')!;
     this.hudCargoTextEl = this.root.querySelector('#hud-cargo-text')!;
-    this.outcomeBannerEl = this.root.querySelector('#outcome-banner')!;
+    this.outcomeDockEl = this.root.querySelector('#outcome-banner')!;
     this.campaignBackdropEl = this.root.querySelector('#campaign-backdrop')!;
     this.campaignBodyEl = this.root.querySelector('#campaign-body')!;
     this.authOverlayEl = this.root.querySelector('#auth-overlay')!;
@@ -290,18 +313,41 @@ export class DronGameApp {
   }
 
   private bindUIEvents(): void {
-    // Language Switcher
     for (const [langId, btn] of this.langBtns) {
       btn.addEventListener('click', () => this.selectLanguage(langId));
     }
 
-    // Execution Buttons
+    // Tabbed Brief / API / Hint panel (never stacks vertically on top of editor)
+    this.root.querySelectorAll<HTMLButtonElement>('[data-info-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tab = btn.dataset.infoTab as InfoTab;
+        if (this.activeInfoTab === tab && !this.infoCollapsed) {
+          this.setInfoCollapsed(true);
+          return;
+        }
+        if (this.infoCollapsed) {
+          this.setInfoCollapsed(false);
+        }
+        this.selectInfoTab(tab);
+      });
+    });
+
+    this.infoCollapseBtn.addEventListener('click', () => {
+      this.setInfoCollapsed(!this.infoCollapsed);
+    });
+
+    this.consoleToggleBtn.addEventListener('click', () => {
+      this.consoleCollapsed = !this.consoleCollapsed;
+      this.consolePanelEl.classList.toggle('is-collapsed', this.consoleCollapsed);
+      this.consoleToggleBtn.textContent = this.consoleCollapsed ? 'Konsola ▸' : 'Konsola ▾';
+    });
+
+    // Execution controls
     this.runBtnEl.addEventListener('click', () => this.runMission(false));
     this.pauseBtnEl.addEventListener('click', () => this.togglePause());
     this.stepBtnEl.addEventListener('click', () => this.handleStep());
     this.root.querySelector('#btn-reset-sim')!.addEventListener('click', () => this.resetSimulation());
 
-    // Speed buttons
     this.root.querySelectorAll<HTMLButtonElement>('.speed-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.speed = Number(btn.dataset.speed ?? '1');
@@ -311,20 +357,10 @@ export class DronGameApp {
       });
     });
 
-    // Camera reset
-    this.root.querySelector('#btn-reset-camera')!.addEventListener('click', () => {
-      this.scene.resetCamera();
-    });
-
-    // Hint toggle
-    this.root.querySelector('#btn-toggle-hint')!.addEventListener('click', () => {
-      this.hintBoxEl.classList.toggle('is-open');
-    });
-
-    // API drawer toggle
-    this.root.querySelector('#btn-api-toggle')!.addEventListener('click', () => {
-      this.apiDrawerEl.classList.toggle('is-open');
-    });
+    // Camera controls in dedicated top bar
+    this.root.querySelector('#btn-reset-camera')!.addEventListener('click', () => this.scene.resetCamera());
+    this.root.querySelector('#btn-zoom-in')!.addEventListener('click', () => this.scene.zoomBy(0.84));
+    this.root.querySelector('#btn-zoom-out')!.addEventListener('click', () => this.scene.zoomBy(1.18));
 
     // Reset code to template
     this.root.querySelector('#btn-reset-code')!.addEventListener('click', () => {
@@ -336,18 +372,15 @@ export class DronGameApp {
       this.resetSimulation();
     });
 
-    // Clear console
     this.root.querySelector('#btn-clear-console')!.addEventListener('click', () => {
       this.consoleBodyEl.innerHTML = '';
     });
 
-    // Campaign modal open/close
-    const openCampaign = () => {
+    // Campaign modal
+    this.missionBtnEl.addEventListener('click', () => {
       this.renderCampaignModal();
       this.campaignBackdropEl.classList.add('is-open');
-    };
-    this.missionBtnEl.addEventListener('click', openCampaign);
-    this.root.querySelector('#btn-open-campaign-inline')!.addEventListener('click', openCampaign);
+    });
     this.root.querySelector('#btn-close-campaign')!.addEventListener('click', () => {
       this.campaignBackdropEl.classList.remove('is-open');
     });
@@ -357,7 +390,7 @@ export class DronGameApp {
       }
     });
 
-    // Auth modal events
+    // Auth modal
     this.authTabLogin.addEventListener('click', () => this.setAuthMode('login'));
     this.authTabRegister.addEventListener('click', () => this.setAuthMode('register'));
 
@@ -368,9 +401,7 @@ export class DronGameApp {
 
     this.root.querySelector('#btn-demo-login')!.addEventListener('click', () => {
       const res = authStorage.login('pilot', 'pilot123');
-      if (res.ok) {
-        this.onAuthenticated(res.profile);
-      }
+      if (res.ok) this.onAuthenticated(res.profile);
     });
 
     this.root.querySelector('#btn-logout')!.addEventListener('click', () => {
@@ -380,7 +411,7 @@ export class DronGameApp {
       this.openAuthOverlay(true);
     });
 
-    // Workspace vertical splitter drag
+    // Resizable vertical splitter on desktop
     const splitter = this.root.querySelector<HTMLElement>('#workspace-splitter')!;
     const paneLeft = this.root.querySelector<HTMLElement>('#pane-left')!;
     let dragging = false;
@@ -391,7 +422,7 @@ export class DronGameApp {
     });
     window.addEventListener('mousemove', (e) => {
       if (!dragging) return;
-      const pct = Math.min(65, Math.max(28, (e.clientX / window.innerWidth) * 100));
+      const pct = Math.min(60, Math.max(30, (e.clientX / window.innerWidth) * 100));
       paneLeft.style.width = `${pct}%`;
     });
     window.addEventListener('mouseup', () => {
@@ -400,6 +431,22 @@ export class DronGameApp {
       splitter.classList.remove('is-dragging');
       document.body.style.userSelect = '';
     });
+  }
+
+  private selectInfoTab(tab: InfoTab): void {
+    this.activeInfoTab = tab;
+    this.root.querySelectorAll<HTMLButtonElement>('[data-info-tab]').forEach((b) => {
+      b.classList.toggle('is-active', b.dataset.infoTab === tab);
+    });
+    this.briefSectionEl.classList.toggle('is-active', tab === 'brief');
+    this.apiSectionEl.classList.toggle('is-active', tab === 'api');
+    this.hintSectionEl.classList.toggle('is-active', tab === 'hint');
+  }
+
+  private setInfoCollapsed(collapsed: boolean): void {
+    this.infoCollapsed = collapsed;
+    this.infoBodyEl.style.display = collapsed ? 'none' : '';
+    this.infoCollapseBtn.textContent = collapsed ? 'Rozwiń' : 'Zwiń';
   }
 
   // --- Auth Flow ---
@@ -434,7 +481,6 @@ export class DronGameApp {
       this.authErrorEl.textContent = res.error;
       return;
     }
-
     this.onAuthenticated(res.profile);
   }
 
@@ -444,30 +490,26 @@ export class DronGameApp {
     this.openAuthOverlay(false);
     this.updateUserHeader();
 
-    // Open first uncompleted level (or level 1)
     const nextUnfinished =
       CAMPAIGN_LEVELS.find((lvl) => !profile.progress[lvl.id]?.completed) ?? CAMPAIGN_LEVELS[0];
     this.loadLevel(nextUnfinished);
   }
 
   private updateUserHeader(): void {
-    const nameEl = this.userPillEl.querySelector('#user-display-name')!;
-    const starsEl = this.userPillEl.querySelector('#user-stars-total')!;
     if (!this.user) {
-      nameEl.textContent = 'Gość';
-      starsEl.textContent = `★ 0/${CAMPAIGN_LEVELS.length * 3}`;
+      this.userNameEl.textContent = 'Gość';
+      this.userStarsEl.textContent = `★ 0/${CAMPAIGN_LEVELS.length * 3}`;
       return;
     }
     const totalStars = Object.values(this.user.progress).reduce((acc, p) => acc + (p.stars ?? 0), 0);
-    nameEl.textContent = this.user.username;
-    starsEl.textContent = `★ ${totalStars}/${CAMPAIGN_LEVELS.length * 3}`;
+    this.userNameEl.textContent = this.user.username;
+    this.userStarsEl.textContent = `★ ${totalStars}/${CAMPAIGN_LEVELS.length * 3}`;
   }
 
   // --- Level & Language Management ---
 
   private selectLanguage(lang: LanguageId): void {
     if (this.currentLang === lang) return;
-    // Save draft for old language first
     if (this.user) {
       authStorage.saveCodeDraft(this.user.username, this.currentLevel.id, this.currentLang, this.editor.getValue());
       authStorage.setPreferredLanguage(this.user.username, lang);
@@ -483,14 +525,14 @@ export class DronGameApp {
       btn.classList.toggle('is-active', id === this.currentLang);
     }
     const meta = LANGUAGES.find((l) => l.id === this.currentLang)!;
-    this.fileLabelEl.innerHTML = `<strong>mission_${this.currentLevel.number.replace('.', '_')}${meta.fileExt}</strong><span>Ctrl+Enter aby uruchomić</span>`;
+    this.fileLabelEl.textContent = `mission_${this.currentLevel.number.replace('.', '_')}${meta.fileExt}`;
     this.editor.setLanguage(this.currentLang);
     this.renderApiDrawer();
   }
 
   private renderApiDrawer(): void {
     const snippets = getApiSnippets(this.currentLang);
-    this.apiDrawerEl.innerHTML = `
+    this.apiSectionEl.innerHTML = `
       <div class="api-grid">
         ${snippets
           .map(
@@ -504,7 +546,7 @@ export class DronGameApp {
           .join('')}
       </div>
     `;
-    this.apiDrawerEl.querySelectorAll<HTMLButtonElement>('.api-item').forEach((btn) => {
+    this.apiSectionEl.querySelectorAll<HTMLButtonElement>('.api-item').forEach((btn) => {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.snippetIdx);
         const sn = snippets[idx];
@@ -525,18 +567,17 @@ export class DronGameApp {
     this.isPlaying = false;
     this.isPaused = false;
     this.hideOutcome();
+    this.selectInfoTab('brief');
 
-    // Update topbar & briefing
     this.root.querySelector('#topbar-level-num')!.textContent = level.number;
     this.root.querySelector('#topbar-level-name')!.textContent = level.title;
-    this.briefChapterEl.textContent = `Rozdział ${level.chapter} — ${level.chapterTitle}`;
+    this.briefChapterEl.textContent = `Rozdział ${level.chapter}: ${level.chapterTitle}`;
     this.briefDescEl.textContent = level.briefing;
     this.briefTargetsEl.innerHTML = `
-      <span><span class="star-icon">★★</span> ≤ ${level.stars.maxSteps} kroków</span>
-      <span><span class="star-icon">★★★</span> ≤ ${level.stars.maxLines} linii</span>
+      <span>★★ ≤ ${level.stars.maxSteps} kroków</span>
+      <span>★★★ ≤ ${level.stars.maxLines} linii</span>
     `;
-    this.hintBoxEl.textContent = `Podpowiedź: ${level.hint}`;
-    this.hintBoxEl.classList.remove('is-open');
+    this.hintTextEl.textContent = level.hint;
 
     this.syncLanguageUI();
     this.loadEditorCodeForCurrentLevel();
@@ -548,7 +589,7 @@ export class DronGameApp {
     this.updatePlaybackButtons();
 
     this.consoleBodyEl.innerHTML = '';
-    this.appendConsole('info', `Załadowano misję ${level.number}: ${level.title}. Napisz kod i kliknij Uruchom.`);
+    this.appendConsole('info', `Misja ${level.number} (${level.title}) gotowa. Skrót uruchomienia: Ctrl+Enter.`);
   }
 
   private renderCampaignModal(): void {
@@ -563,7 +604,7 @@ export class DronGameApp {
     let html = '';
     for (const [chNum, ch] of chapters) {
       html += `<div>
-        <h3 class="chapter-heading">Rozdział ${chNum} — ${ch.title}</h3>
+        <h3 class="chapter-heading">Rozdział ${chNum}: ${ch.title}</h3>
         <div class="level-grid">
           ${ch.levels
             .map((lvl) => {
@@ -616,6 +657,11 @@ export class DronGameApp {
     this.lastRunResult = result;
 
     if (result.error && result.events.length === 0) {
+      if (this.consoleCollapsed) {
+        this.consoleCollapsed = false;
+        this.consolePanelEl.classList.remove('is-collapsed');
+        this.consoleToggleBtn.textContent = 'Konsola ▾';
+      }
       this.editor.setErrorLine(result.error.line);
       this.appendConsole('error', `Linia ${result.error.line}: ${result.error.message}`);
       this.showOutcome(result);
@@ -688,7 +734,7 @@ export class DronGameApp {
       this.editor.setErrorLine(ev.line);
       this.appendConsole('error', `Linia ${ev.line}: ${ev.message ?? 'Błąd symulacji.'}`);
     } else if (ev.type === 'victory') {
-      this.appendConsole('success', ev.message ?? 'Misja zaliczona!');
+      this.appendConsole('success', ev.message ?? 'Misja zaliczona.');
     }
   }
 
@@ -724,36 +770,35 @@ export class DronGameApp {
 
   private updateHud(snap: WorldSnapshot): void {
     this.hudDirEl.textContent = DIR_NAMES[snap.droneDir];
-    this.hudStepsEl.textContent = String(snap.steps);
+    this.hudStepsEl.textContent = `${snap.steps}/${this.currentLevel.stars.maxSteps}`;
 
     if (snap.maxBattery !== null) {
-      this.hudBatteryChipEl.style.display = 'inline-flex';
+      this.hudBatteryItemEl.style.display = 'inline-flex';
       const pct = Math.max(0, Math.min(100, (snap.battery / snap.maxBattery) * 100));
       this.hudBatteryTextEl.textContent = `${snap.battery}/${snap.maxBattery}`;
       this.hudBatteryFillEl.style.width = `${pct}%`;
       this.hudBatteryFillEl.classList.toggle('is-low', pct <= 25);
       this.hudBatteryFillEl.classList.toggle('is-mid', pct > 25 && pct <= 55);
     } else {
-      this.hudBatteryTextEl.textContent = '100%';
-      this.hudBatteryFillEl.style.width = '100%';
-      this.hudBatteryFillEl.classList.remove('is-low', 'is-mid');
+      this.hudBatteryItemEl.style.display = 'none';
     }
 
     if (snap.packages.length > 0) {
-      this.hudCargoChipEl.style.display = 'inline-flex';
+      this.hudCargoItemEl.style.display = 'inline-flex';
       const delivered = snap.packages.filter((p) => p.delivered).length;
-      const carry = snap.carryingId ? `Niesie #${snap.carryingId} • ` : '';
-      this.hudCargoTextEl.textContent = `${carry}${delivered}/${snap.packages.length}`;
+      const carry = snap.carryingId ? `#${snap.carryingId} (` : '';
+      const suffix = snap.carryingId ? ')' : '';
+      this.hudCargoTextEl.textContent = `${carry}${delivered}/${snap.packages.length}${suffix}`;
     } else {
-      this.hudCargoChipEl.style.display = 'none';
+      this.hudCargoItemEl.style.display = 'none';
     }
   }
 
   private appendConsole(kind: 'log' | 'info' | 'error' | 'success', msg: string): void {
     const row = document.createElement('div');
     row.className = `log-line${kind === 'error' ? ' is-error' : kind === 'success' ? ' is-success' : kind === 'info' ? ' is-info' : ''}`;
-    const prefix = kind === 'error' ? '[ERR]' : kind === 'success' ? '[OK ]' : kind === 'info' ? '[SYS]' : '[LOG]';
-    row.innerHTML = `<span class="log-tag">${prefix}</span><span></span>`;
+    const prefix = kind === 'error' ? 'Błąd' : kind === 'success' ? 'OK' : kind === 'info' ? 'Info' : 'Dron';
+    row.innerHTML = `<span class="log-tag">${prefix}:</span><span></span>`;
     row.querySelector('span:last-child')!.textContent = msg;
     this.consoleBodyEl.appendChild(row);
     this.consoleBodyEl.scrollTop = this.consoleBodyEl.scrollHeight;
@@ -769,45 +814,46 @@ export class DronGameApp {
 
     const winDetail =
       result.starsEarned === 3
-        ? 'Perfekcyjny wynik — maksymalna liczba gwiazdek za zwięzłość i optymalną trasę!'
+        ? 'Pełna liczba gwiazdek za optymalną trasę i zwięzły kod.'
         : result.starsEarned === 2
-        ? 'Świetny lot! Skróć nieco kod, aby zdobyć 3. gwiazdkę.'
-        : 'Cel osiągnięty! Zoptymalizuj trasę i kod, aby zdobyć więcej gwiazdek.';
+        ? 'Cel osiągnięty. Skróć kod, aby zdobyć trzecią gwiazdkę.'
+        : 'Cel osiągnięty. Zoptymalizuj kroki i kod, aby poprawić wynik.';
     const outcomeCopy = result.success ? winDetail : (result.outcomeReason ?? '');
 
-    this.outcomeBannerEl.innerHTML = `
-      <div class="outcome-header">
-        <h3 class="outcome-title ${result.success ? 'is-win' : 'is-fail'}">
-          ${result.success ? 'Misja ukończona!' : 'Misja nieudana'}
-        </h3>
-        <div class="outcome-stars">${starsHtml}</div>
-      </div>
-      <p class="outcome-msg">${outcomeCopy}</p>
-      <div class="outcome-stats">
-        <span>Kroki: <strong>${result.stepsUsed}</strong> / ${this.currentLevel.stars.maxSteps}</span>
-        <span>Linie kodu: <strong>${result.codeLines}</strong> / ${this.currentLevel.stars.maxLines}</span>
+    this.outcomeDockEl.innerHTML = `
+      <div class="outcome-info">
+        <div class="outcome-row">
+          <strong class="outcome-title ${result.success ? 'is-win' : 'is-fail'}">
+            ${result.success ? 'Misja ukończona' : 'Przerwano lot'}
+          </strong>
+          <span class="outcome-stars">${starsHtml}</span>
+          <span class="outcome-stat">Kroki: ${result.stepsUsed}/${this.currentLevel.stars.maxSteps}</span>
+          <span class="outcome-stat">Linie: ${result.codeLines}/${this.currentLevel.stars.maxLines}</span>
+        </div>
+        <p class="outcome-msg">${outcomeCopy}</p>
       </div>
       <div class="outcome-actions">
-        <button id="btn-outcome-retry" class="btn-secondary" type="button">Popraw kod</button>
+        <button id="btn-outcome-retry" class="btn-outline" type="button">Popraw kod</button>
         ${
           result.success && nextLevel
-            ? `<button id="btn-outcome-next" class="btn-primary" type="button">Następna misja (${nextLevel.number}) →</button>`
+            ? `<button id="btn-outcome-next" class="btn-primary" type="button">Następna misja (${nextLevel.number})</button>`
             : ''
         }
       </div>
     `;
 
-    this.outcomeBannerEl.classList.add('is-visible');
-    this.outcomeBannerEl.querySelector('#btn-outcome-retry')!.addEventListener('click', () => {
+    this.outcomeDockEl.classList.add('is-visible');
+    this.outcomeDockEl.querySelector('#btn-outcome-retry')!.addEventListener('click', () => {
       this.resetSimulation();
     });
-    const nextBtn = this.outcomeBannerEl.querySelector('#btn-outcome-next');
+    const nextBtn = this.outcomeDockEl.querySelector('#btn-outcome-next');
     if (nextBtn && nextLevel) {
       nextBtn.addEventListener('click', () => this.loadLevel(nextLevel));
     }
   }
 
   private hideOutcome(): void {
-    this.outcomeBannerEl.classList.remove('is-visible');
+    this.outcomeDockEl.classList.remove('is-visible');
+    this.outcomeDockEl.innerHTML = '';
   }
 }

@@ -16,116 +16,110 @@ export interface DroneRig {
 }
 
 /**
- * Constructs a detailed procedural PBR 3D quadcopter drone model facing -Z in local coordinates.
+ * Procedural PBR 3D quadcopter drone in matte carbon, machined aluminum,
+ * and aviation safety orange, facing -Z in local coordinates.
  */
 export function createDroneRig(): DroneRig {
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
 
-  // PBR Materials
   const carbonMat = new THREE.MeshStandardMaterial({
-    color: 0x1e252e,
-    metalness: 0.65,
-    roughness: 0.34,
-  });
-  const titaniumMat = new THREE.MeshStandardMaterial({
-    color: 0xb8c4d0,
-    metalness: 0.82,
-    roughness: 0.24,
-  });
-  const accentAmberMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    metalness: 0.35,
-    roughness: 0.3,
-    emissive: 0xd97706,
-    emissiveIntensity: 0.25,
-  });
-  const darkMetalMat = new THREE.MeshStandardMaterial({
-    color: 0x11161c,
-    metalness: 0.78,
+    color: 0x262d36,
+    metalness: 0.45,
     roughness: 0.42,
   });
+  const aluminumMat = new THREE.MeshStandardMaterial({
+    color: 0xdbe2ea,
+    metalness: 0.72,
+    roughness: 0.28,
+  });
+  const safetyOrangeMat = new THREE.MeshStandardMaterial({
+    color: 0xd64515,
+    metalness: 0.2,
+    roughness: 0.36,
+  });
+  const darkMetalMat = new THREE.MeshStandardMaterial({
+    color: 0x1a1f26,
+    metalness: 0.65,
+    roughness: 0.45,
+  });
   const statusMat = new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    emissive: 0xf59e0b,
-    emissiveIntensity: 1.5,
-    roughness: 0.2,
+    color: 0xd64515,
+    emissive: 0xd64515,
+    emissiveIntensity: 0.65,
+    roughness: 0.25,
   });
   const opticMat = new THREE.MeshStandardMaterial({
-    color: 0x22d3ee,
-    emissive: 0x06b6d4,
-    emissiveIntensity: 2.0,
-    metalness: 0.9,
-    roughness: 0.1,
+    color: 0x1e5aa8,
+    emissive: 0x2563eb,
+    emissiveIntensity: 0.9,
+    metalness: 0.85,
+    roughness: 0.12,
   });
   const rearLedMat = new THREE.MeshStandardMaterial({
-    color: 0xef4444,
-    emissive: 0xef4444,
-    emissiveIntensity: 1.6,
-    roughness: 0.2,
+    color: 0xc42828,
+    emissive: 0xc42828,
+    emissiveIntensity: 0.85,
+    roughness: 0.25,
   });
 
-  // 1. Central Chassis Core (chamfered octagonal hub)
-  const coreGeo = new THREE.CylinderGeometry(0.24, 0.28, 0.12, 8);
-  const core = new THREE.Mesh(coreGeo, carbonMat);
+  // 1. Central Chassis Core
+  const core = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.12, 8), carbonMat);
   core.castShadow = true;
   core.receiveShadow = true;
   body.add(core);
 
-  // Upper Titanium Cowling Canopy
-  const canopyGeo = new THREE.CylinderGeometry(0.16, 0.23, 0.08, 8);
-  const canopy = new THREE.Mesh(canopyGeo, titaniumMat);
+  // Upper Machined Aluminum Cowling Canopy
+  const canopy = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.23, 0.08, 8), aluminumMat);
   canopy.position.y = 0.08;
   canopy.castShadow = true;
   body.add(canopy);
 
   // Top Status Telemetry Crest Bar
-  const crestGeo = new THREE.BoxGeometry(0.11, 0.032, 0.22);
-  const crest = new THREE.Mesh(crestGeo, statusMat);
+  const crest = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.032, 0.22), statusMat);
   crest.position.set(0, 0.125, -0.01);
   body.add(crest);
 
-  // Side Battery Trim Plates
+  // Side Trim Plates in Safety Orange
   for (const side of [-1, 1]) {
-    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.07, 0.24), accentAmberMat);
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.072, 0.24), safetyOrangeMat);
     plate.position.set(side * 0.23, 0.01, 0);
     body.add(plate);
   }
 
-  // 2. Front Gimbal Camera Pod (clearly indicates forward direction -Z)
+  // 2. Front Gimbal Camera Pod (clear forward orientation indicator along -Z)
   const gimbalMount = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.08, 0.12), darkMetalMat);
   gimbalMount.position.set(0, -0.02, -0.25);
   gimbalMount.castShadow = true;
   body.add(gimbalMount);
 
-  const lensRing = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, 0.06, 16), titaniumMat);
+  const lensRing = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.054, 0.06, 16), aluminumMat);
   lensRing.rotation.x = Math.PI / 2;
   lensRing.position.set(0, -0.02, -0.31);
   body.add(lensRing);
 
-  const lensGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.02, 16), opticMat);
+  const lensGlass = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.02, 16), opticMat);
   lensGlass.rotation.x = Math.PI / 2;
   lensGlass.position.set(0, -0.02, -0.335);
   body.add(lensGlass);
 
-  // Forward Subtle Volumetric Guidance Light Cone
-  const coneGeo = new THREE.ConeGeometry(0.24, 0.72, 20, 1, true);
-  coneGeo.translate(0, -0.36, 0);
+  // Crisp Forward Guidance Chevron / Light Cone
+  const coneGeo = new THREE.ConeGeometry(0.22, 0.68, 20, 1, true);
+  coneGeo.translate(0, -0.34, 0);
   coneGeo.rotateX(Math.PI / 2);
   const coneMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
+    color: 0x1e5aa8,
     transparent: true,
-    opacity: 0.11,
+    opacity: 0.16,
     side: THREE.DoubleSide,
     depthWrite: false,
-    blending: THREE.AdditiveBlending,
   });
   const coneMesh = new THREE.Mesh(coneGeo, coneMat);
   coneMesh.position.set(0, -0.02, -0.34);
   body.add(coneMesh);
 
-  // 3. Four Diagonal Arms, Motor Bells, Shrouds & Spinning Rotors
+  // 3. Four Diagonal Arms, Motor Bells, Shrouds & Counter-Rotating Rotors
   const armConfigs = [
     { x: -1, z: -1, front: true, dir: 1 },
     { x: 1, z: -1, front: true, dir: -1 },
@@ -136,11 +130,11 @@ export function createDroneRig(): DroneRig {
   const rotors: THREE.Group[] = [];
   const blurDiscs: THREE.Mesh[] = [];
 
-  const bladeGeo = new THREE.BoxGeometry(0.32, 0.012, 0.036);
+  const bladeGeo = new THREE.BoxGeometry(0.32, 0.012, 0.038);
   const bladeMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e8f0,
-    metalness: 0.5,
-    roughness: 0.35,
+    color: 0x1e242c,
+    metalness: 0.4,
+    roughness: 0.4,
   });
   const blurGeo = new THREE.CircleGeometry(0.18, 24);
   blurGeo.rotateX(-Math.PI / 2);
@@ -150,30 +144,27 @@ export function createDroneRig(): DroneRig {
     const pz = cfg.z * 0.38;
     const angle = Math.atan2(pz, px);
 
-    // Angled carbon strut
     const strut = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.038, 0.052), carbonMat);
     strut.position.set(px * 0.52, 0.02, pz * 0.52);
     strut.rotation.y = -angle;
     strut.castShadow = true;
     body.add(strut);
 
-    // Motor housing cylinder
     const motor = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.05, 0.09, 14), darkMetalMat);
     motor.position.set(px, 0.035, pz);
     motor.castShadow = true;
     body.add(motor);
 
-    // Protective ducted rotor shroud ring
+    // Front shrouds in aviation orange, rear shrouds in anodized dark metal
     const shroud = new THREE.Mesh(
-      new THREE.TorusGeometry(0.205, 0.016, 10, 28),
-      cfg.front ? accentAmberMat : titaniumMat
+      new THREE.TorusGeometry(0.205, 0.017, 10, 28),
+      cfg.front ? safetyOrangeMat : carbonMat
     );
     shroud.rotation.x = Math.PI / 2;
     shroud.position.set(px, 0.075, pz);
     shroud.castShadow = true;
     body.add(shroud);
 
-    // Navigation LED tip on outer rim
     const led = new THREE.Mesh(
       new THREE.SphereGeometry(0.022, 10, 10),
       cfg.front ? opticMat : rearLedMat
@@ -181,12 +172,11 @@ export function createDroneRig(): DroneRig {
     led.position.set(px + cfg.x * 0.15, 0.075, pz + cfg.z * 0.15);
     body.add(led);
 
-    // Spinning rotor assembly
     const rotorGroup = new THREE.Group();
     rotorGroup.position.set(px, 0.088, pz);
     rotorGroup.userData.spinDir = cfg.dir;
 
-    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.024, 12), titaniumMat);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.032, 0.024, 12), aluminumMat);
     rotorGroup.add(hub);
 
     const blade1 = new THREE.Mesh(bladeGeo, bladeMat);
@@ -201,11 +191,10 @@ export function createDroneRig(): DroneRig {
     body.add(rotorGroup);
     rotors.push(rotorGroup);
 
-    // Motion blur disc
     const blurMat = new THREE.MeshBasicMaterial({
-      color: cfg.front ? 0x94d8f8 : 0xcbd5e1,
+      color: cfg.front ? 0xd64515 : 0x475569,
       transparent: true,
-      opacity: 0.18,
+      opacity: 0.12,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -224,7 +213,7 @@ export function createDroneRig(): DroneRig {
     body.add(runner);
 
     for (const zOff of [-0.12, 0.12]) {
-      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.16, 8), titaniumMat);
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.16, 8), aluminumMat);
       leg.position.set(side * 0.17, -0.11, zOff);
       leg.rotation.z = side * 0.22;
       body.add(leg);
@@ -237,12 +226,11 @@ export function createDroneRig(): DroneRig {
   body.add(clamp);
 
   const beamMat = new THREE.MeshBasicMaterial({
-    color: 0x38bdf8,
+    color: 0x1e5aa8,
     transparent: true,
     opacity: 0.0,
     side: THREE.DoubleSide,
     depthWrite: false,
-    blending: THREE.AdditiveBlending,
   });
   const beamMesh = new THREE.Mesh(new THREE.ConeGeometry(0.28, 0.56, 20, 1, true), beamMat);
   beamMesh.position.set(0, -0.34, 0);
@@ -252,23 +240,22 @@ export function createDroneRig(): DroneRig {
   cargoMount.position.set(0, -0.27, 0);
   body.add(cargoMount);
 
-  // 6. Soft Ground Contact Shadow Ring (stays anchored on ground plane relative to root)
+  // 6. Soft Ground Contact Shadow
   const shadowGeo = new THREE.CircleGeometry(0.42, 24);
   shadowGeo.rotateX(-Math.PI / 2);
   const shadowMat = new THREE.MeshBasicMaterial({
-    color: 0x000000,
+    color: 0x18202a,
     transparent: true,
-    opacity: 0.34,
+    opacity: 0.22,
     depthWrite: false,
   });
   const shadowDisc = new THREE.Mesh(shadowGeo, shadowMat);
   shadowDisc.position.y = 0.015;
   root.add(shadowDisc);
 
-  // Default hover altitude
   body.position.y = 0.68;
 
-  const setStatusColor = (hex: number, intensity = 1.6) => {
+  const setStatusColor = (hex: number, intensity = 0.8) => {
     statusMat.color.setHex(hex);
     statusMat.emissive.setHex(hex);
     statusMat.emissiveIntensity = intensity;
@@ -280,22 +267,20 @@ export function createDroneRig(): DroneRig {
       const r = rotors[i];
       r.rotation.y += dt * spinSpeed * (r.userData.spinDir as number);
       const discMat = blurDiscs[i].material as THREE.MeshBasicMaterial;
-      discMat.opacity = 0.14 + Math.min(0.24, throttle * 0.22);
+      discMat.opacity = 0.08 + Math.min(0.16, throttle * 0.14);
     }
 
-    // Subtle organic hover stabilization micro-bob
-    const bob = Math.sin(time * 3.1) * 0.028;
-    const microRoll = Math.sin(time * 2.1) * 0.018;
-    const microPitch = Math.cos(time * 2.6) * 0.015;
+    const bob = Math.sin(time * 3.0) * 0.024;
+    const microRoll = Math.sin(time * 2.1) * 0.015;
+    const microPitch = Math.cos(time * 2.5) * 0.012;
     body.userData.hoverOffset = bob;
     body.userData.microRoll = microRoll;
     body.userData.microPitch = microPitch;
 
-    // Ground shadow breathes inversely with altitude
     const alt = Math.max(0.2, body.position.y);
-    const s = Math.max(0.6, 1.18 - alt * 0.38);
+    const s = Math.max(0.62, 1.15 - alt * 0.34);
     shadowDisc.scale.set(s, s, s);
-    (shadowDisc.material as THREE.MeshBasicMaterial).opacity = Math.max(0.15, 0.42 - alt * 0.14);
+    (shadowDisc.material as THREE.MeshBasicMaterial).opacity = Math.max(0.1, 0.28 - alt * 0.1);
   };
 
   return {

@@ -1,12 +1,12 @@
-# DRON//CODE — 3D Gra Programistyczna
+# DronLab — 3D Gra Programistyczna
 
-Interaktywna gra 3D w przeglądarce, w której programujesz autonomicznego drona w wybranym języku programowania (**Python**, **C**, **Java** lub **JavaScript**) w 5-rozdziałowej kampanii (12 misji).
+Interaktywne laboratorium 3D w przeglądarce, w którym programujesz autonomicznego drona w wybranym języku programowania (**Python**, **C**, **Java** lub **JavaScript**) w 5-rozdziałowej kampanii (12 misji).
 
 ## Najważniejsze funkcje
 
-- **Model 3D drona i animacje (Three.js + PBR)**:
-  - Szczegółowy proceduralny model 3D drona z kręcącymi się śmigłami, poświatą ruchu, kamerą optyczną ze stożkiem światła, magnesem ładunkowym i realistycznym przechyłem podczas lotu i zakrętów.
-  - **Kamera 3D z ograniczonym obrotem wokół osi** (możesz płynnie obracać scenę i podglądać model 3D z różnych kątów oraz przybliżać scrollowaniem, bez dezorientującego pełnego obrotu 360°).
+- **Model 3D drona i dzienna komora testowa (Three.js + PBR)**:
+  - Szczegółowy proceduralny model 3D drona z kręcącymi się śmigłami, kamerą optyczną ze stożkiem światła, magnesem ładunkowym i realistycznym przechyłem podczas lotu i zakrętów.
+  - **Kamera 3D z ograniczonym obrotem wokół osi Y oraz automatycznym dopasowaniem skali** (cała plansza skaluje się proporcjonalnie do szerokości i wysokości okna, a pasek telemetrii i wyników nigdy nie zasłania sceny 3D).
   - Animowane elementy areny: pulsujące bramki laserowe, otwierane bramy energetyczne z przewodami zasilającymi, stacje ładowania, lewitujące paczki i mgła wojny (Fog of War).
 - **Wybór języka programowania (4 języki w przeglądarce)**:
   - **Python** (`drone.move()`, `for i in range(...)`, `while`, `if/elif/else`, `def`, `print`)

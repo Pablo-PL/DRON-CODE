@@ -345,10 +345,10 @@ export const CAMPAIGN_LEVELS: LevelDef[] = [
     requireAllPackages: true,
     stars: { maxSteps: 54, maxLines: 40 },
     starterCode: {
-      python: `# Napisz funkcję pomocniczą go(n) z automatycznym ładowaniem!\ndef go(n):\n    for i in range(n):\n        if drone.on_charger() and drone.battery() < 10:\n            drone.charge()\n        drone.move()\n\n# 1. Po paczkę A i przełącznik S...\ndrone.turn_left()\ngo(2)\n`,
-      c: `// Napisz funkcję pomocniczą go(n) z automatycznym ładowaniem!\nvoid go(int n) {\n    for (int i = 0; i < n; i++) {\n        if (on_charger() && get_battery() < 10) {\n            drone_charge();\n        }\n        drone_move();\n    }\n}\n\nint main() {\n    drone_turn_left();\n    go(2);\n    return 0;\n}\n`,
-      java: `// Napisz metodę pomocniczą go(n) z automatycznym ładowaniem!\npublic class Mission {\n    static void go(int n) {\n        for (int i = 0; i < n; i++) {\n            if (drone.onCharger() && drone.getBattery() < 10) {\n                drone.charge();\n            }\n            drone.move();\n        }\n    }\n\n    public static void main(String[] args) {\n        drone.turnLeft();\n        go(2);\n    }\n}\n`,
-      javascript: `// Napisz funkcję pomocniczą go(n) z automatycznym ładowaniem!\nfunction go(n) {\n  for (let i = 0; i < n; i++) {\n    if (drone.onCharger() && drone.battery() < 10) {\n      drone.charge();\n    }\n    drone.move();\n  }\n}\n\ndrone.turnLeft();\ngo(2);\n`,
+      python: `# Funkcja go(n) z ładowaniem na stacji C\ndef go(n):\n    for i in range(n):\n        if drone.on_charger() and drone.battery() < 10:\n            drone.charge()\n        drone.move()\n\n# 1. Po paczkę A i przełącznik S\ndrone.turn_left()\ngo(2)\n`,
+      c: `// Funkcja go(n) z ładowaniem na stacji C\nvoid go(int n) {\n    for (int i = 0; i < n; i++) {\n        if (on_charger() && get_battery() < 10) {\n            drone_charge();\n        }\n        drone_move();\n    }\n}\n\nint main() {\n    drone_turn_left();\n    go(2);\n    return 0;\n}\n`,
+      java: `// Metoda go(n) z ładowaniem na stacji C\npublic class Mission {\n    static void go(int n) {\n        for (int i = 0; i < n; i++) {\n            if (drone.onCharger() && drone.getBattery() < 10) {\n                drone.charge();\n            }\n            drone.move();\n        }\n    }\n\n    public static void main(String[] args) {\n        drone.turnLeft();\n        go(2);\n    }\n}\n`,
+      javascript: `// Funkcja go(n) z ładowaniem na stacji C\nfunction go(n) {\n  for (let i = 0; i < n; i++) {\n    if (drone.onCharger() && drone.battery() < 10) {\n      drone.charge();\n    }\n    drone.move();\n  }\n}\n\ndrone.turnLeft();\ngo(2);\n`,
     },
   },
 
