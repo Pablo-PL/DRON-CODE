@@ -2,6 +2,7 @@ import { LanguageId, LevelDef, RunResult } from '../types';
 import { ParseError, ProgramAST } from './ast';
 import { parsePython } from './pythonParser';
 import { parseCFamily } from './cFamilyParser';
+import { countBlockNodes, deserializeBlocks, parseBlocksProgram } from './blocks';
 import { DroneSimulator } from '../engine/simulator';
 import { DroneVM, VMRuntimeError } from './vm';
 
@@ -18,6 +19,7 @@ export const LANGUAGES: LanguageMeta[] = [
   { id: 'c', label: 'C', shortLabel: 'C', fileExt: '.c', commentPrefix: '//' },
   { id: 'java', label: 'Java', shortLabel: 'JAVA', fileExt: '.java', commentPrefix: '//' },
   { id: 'javascript', label: 'JavaScript', shortLabel: 'JS', fileExt: '.js', commentPrefix: '//' },
+  { id: 'blocks', label: 'Bloczki', shortLabel: 'BLK', fileExt: '.blocks', commentPrefix: '' },
 ];
 
 export interface ApiSnippet {
@@ -27,6 +29,14 @@ export interface ApiSnippet {
 }
 
 export function getApiSnippets(lang: LanguageId): ApiSnippet[] {
+  if (lang === 'blocks') {
+    return [
+      { category: 'Akcje', code: 'Leć naprzód / Obróć', desc: 'Kliknij klocek w palecie po lewej lub przeciągnij go na listę' },
+      { category: 'Składnia', code: 'Powtórz N razy', desc: 'Zaznacz środek pętli i dodawaj klocki do wnętrza' },
+      { category: 'Składnia', code: 'Dopóki / Jeżeli', desc: 'Wybierz czujnik z listy rozwijanej w nagłówku klocka' },
+      { category: 'Czujniki', code: 'Strzałki ↑ ↓ / Przeciąganie', desc: 'Zmieniaj kolejność lub przenoś klocki między gałęziami' },
+    ];
+  }
   if (lang === 'python') {
     return [
       { category: 'Akcje', code: 'drone.move()', desc: 'Lot o 1 pole naprzód' },
@@ -124,6 +134,9 @@ export function getApiSnippets(lang: LanguageId): ApiSnippet[] {
 }
 
 export function parseProgram(lang: LanguageId, code: string): ProgramAST {
+  if (lang === 'blocks') {
+    return parseBlocksProgram(code);
+  }
   if (lang === 'python') {
     return parsePython(code);
   }
@@ -131,9 +144,16 @@ export function parseProgram(lang: LanguageId, code: string): ProgramAST {
 }
 
 /**
- * Counts effective non-empty, non-comment, non-boilerplate lines for fair 3-star scoring across languages.
+ * Counts effective non-empty, non-comment, non-boilerplate lines (or visual blocks) for fair 3-star scoring.
  */
 export function countEffectiveLines(lang: LanguageId, code: string): number {
+  if (lang === 'blocks') {
+    try {
+      return countBlockNodes(deserializeBlocks(code));
+    } catch {
+      return 1;
+    }
+  }
   const lines = code.replace(/\r\n/g, '\n').split('\n');
   let count = 0;
   let inBlockComment = false;
@@ -253,6 +273,7 @@ const KEYWORDS_BY_LANG: Record<LanguageId, Set<string>> = {
     'function', 'let', 'const', 'var', 'if', 'else', 'for', 'while', 'return',
     'break', 'continue', 'true', 'false', 'null',
   ]),
+  blocks: new Set(),
 };
 
 function escapeHtml(str: string): string {

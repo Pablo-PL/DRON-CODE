@@ -1,4 +1,4 @@
-export type LanguageId = 'python' | 'c' | 'java' | 'javascript';
+export type LanguageId = 'python' | 'c' | 'java' | 'javascript' | 'blocks';
 
 export type Direction = 0 | 1 | 2 | 3; // 0: North (-y), 1: East (+x), 2: South (+y), 3: West (-x)
 
@@ -67,7 +67,7 @@ export interface LevelDef {
     maxSteps: number;
     maxLines: number;
   };
-  starterCode: Record<LanguageId, string>;
+  starterCode: Record<Exclude<LanguageId, 'blocks'>, string>;
 }
 
 export interface PackageState {

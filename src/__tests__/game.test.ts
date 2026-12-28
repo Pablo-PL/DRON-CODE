@@ -3,6 +3,7 @@ import { CAMPAIGN_LEVELS, getLevelById } from '../levels/campaign';
 import { executeProgram } from '../lang';
 import { LocalAuthStorage, sha256Hex } from '../auth/storage';
 import { applyCompletion, getCompletions } from '../lang/autocomplete';
+import { BlockNode, serializeBlocks } from '../lang/blocks';
 import { LanguageId } from '../types';
 
 function createMemoryStorage() {
@@ -189,7 +190,7 @@ while not drone.at_goal():
   it('solves ch3-1 autonomous corridor in C, Java, and JavaScript with 3 stars', () => {
     const level = getLevelById('ch3-1');
 
-    const solutions: Record<Exclude<LanguageId, 'python'>, string> = {
+    const solutions: Record<Exclude<LanguageId, 'python' | 'blocks'>, string> = {
       c: `
 #include <drone.h>
 int main() {
@@ -233,7 +234,7 @@ while (!drone.atGoal()) {
 `,
     };
 
-    for (const [lang, code] of Object.entries(solutions) as [Exclude<LanguageId, 'python'>, string][]) {
+    for (const [lang, code] of Object.entries(solutions) as [Exclude<LanguageId, 'python' | 'blocks'>, string][]) {
       const res = executeProgram(lang, code, level);
       expect(res.error, `Error in ${lang}`).toBeUndefined();
       expect(res.success, `Failed in ${lang}`).toBe(true);
@@ -418,4 +419,110 @@ describe('Code Autocomplete', () => {
     expect(inString).toBeNull();
   });
 });
+
+describe('Visual Block Programming Mode (Bloczki)', () => {
+  it('solves ch2-1 with Repeat block and earns 3 stars', () => {
+    const level = getLevelById('ch2-1');
+    const program: BlockNode[] = [
+      { id: 'b1', type: 'repeat', times: 7, body: [{ id: 'b2', type: 'action', action: 'move' }] },
+    ];
+    const res = executeProgram('blocks', serializeBlocks(program), level);
+    expect(res.error).toBeUndefined();
+    expect(res.success).toBe(true);
+    expect(res.starsEarned).toBe(3);
+  });
+
+  it('solves ch3-2 timed lasers and ch4-1 battery with While + If/Else blocks', () => {
+    const laserLevel = getLevelById('ch3-2');
+    const laserProg: BlockNode[] = [
+      {
+        id: 'w1',
+        type: 'while',
+        cond: 'not_at_goal',
+        body: [
+          {
+            id: 'ie1',
+            type: 'if_else',
+            cond: 'laser_ahead',
+            body: [{ id: 'a1', type: 'action', action: 'wait' }],
+            elseBody: [{ id: 'a2', type: 'action', action: 'move' }],
+          },
+        ],
+      },
+    ];
+    const laserRes = executeProgram('blocks', serializeBlocks(laserProg), laserLevel);
+    expect(laserRes.success).toBe(true);
+    expect(laserRes.starsEarned).toBe(3);
+
+    const batLevel = getLevelById('ch4-1');
+    const batProg: BlockNode[] = [
+      {
+        id: 'w1',
+        type: 'while',
+        cond: 'not_at_goal',
+        body: [
+          {
+            id: 'i1',
+            type: 'if',
+            cond: 'on_charger',
+            body: [{ id: 'c1', type: 'action', action: 'charge' }],
+          },
+          { id: 'm1', type: 'action', action: 'move' },
+        ],
+      },
+    ];
+    const batRes = executeProgram('blocks', serializeBlocks(batProg), batLevel);
+    expect(batRes.success).toBe(true);
+    expect(batRes.starsEarned).toBe(3);
+  });
+
+  it('solves ch5-1 Fog-of-War maze purely with nested visual blocks (3 stars)', () => {
+    const mazeLevel = getLevelById('ch5-1');
+    const mazeProg: BlockNode[] = [
+      {
+        id: 'w1',
+        type: 'while',
+        cond: 'not_at_goal',
+        body: [
+          {
+            id: 'ie1',
+            type: 'if_else',
+            cond: 'right_clear',
+            body: [
+              { id: 'a1', type: 'action', action: 'turn_right' },
+              { id: 'a2', type: 'action', action: 'move' },
+            ],
+            elseBody: [
+              {
+                id: 'ie2',
+                type: 'if_else',
+                cond: 'front_clear',
+                body: [{ id: 'a3', type: 'action', action: 'move' }],
+                elseBody: [
+                  {
+                    id: 'ie3',
+                    type: 'if_else',
+                    cond: 'left_clear',
+                    body: [
+                      { id: 'a4', type: 'action', action: 'turn_left' },
+                      { id: 'a5', type: 'action', action: 'move' },
+                    ],
+                    elseBody: [
+                      { id: 'a6', type: 'action', action: 'turn_right' },
+                      { id: 'a7', type: 'action', action: 'turn_right' },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const res = executeProgram('blocks', serializeBlocks(mazeProg), mazeLevel);
+    expect(res.success).toBe(true);
+    expect(res.starsEarned).toBe(3);
+  });
+});
+
 

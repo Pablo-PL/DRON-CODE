@@ -180,6 +180,7 @@ const JS_CATALOG: MemberCatalog = {
 function getCatalog(lang: LanguageId): MemberCatalog {
   switch (lang) {
     case 'python':
+    case 'blocks':
       return PYTHON_CATALOG;
     case 'c':
       return C_CATALOG;

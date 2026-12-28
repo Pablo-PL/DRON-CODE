@@ -362,6 +362,11 @@ export class CodeEditor {
     return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
+  setVisible(visible: boolean): void {
+    this.root.style.display = visible ? 'flex' : 'none';
+    if (!visible) this.closeAutocomplete();
+  }
+
   setLanguage(lang: LanguageId): void {
     this.lang = lang;
     this.closeAutocomplete();

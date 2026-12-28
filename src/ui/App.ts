@@ -1,10 +1,14 @@
 import { LanguageId, LevelDef, RunResult, SimEvent, UserProfile, WorldSnapshot } from '../types';
 import { CAMPAIGN_LEVELS, getLevelById } from '../levels/campaign';
 import { DroneSimulator, DIR_NAMES } from '../engine/simulator';
-import { executeProgram, getApiSnippets, LANGUAGES } from '../lang';
+import { executeProgram, getApiSnippets, LANGUAGES, parseProgram } from '../lang';
+import { getStarterBlocksJson } from '../lang/blocks';
+import { ParseError } from '../lang/ast';
 import { DroneScene } from '../scene3d/DroneScene';
 import { CodeEditor } from './CodeEditor';
+import { BlockEditor } from './BlockEditor';
 import { authStorage } from '../auth/storage';
+import { soundEngine } from '../audio/soundEngine';
 
 type InfoTab = 'brief' | 'api' | 'hint';
 
@@ -15,6 +19,7 @@ export class DronGameApp {
   private currentLang: LanguageId = 'python';
   private scene!: DroneScene;
   private editor!: CodeEditor;
+  private blockEditor!: BlockEditor;
 
   private lastRunResult: RunResult | null = null;
   private isPlaying = false;
@@ -24,10 +29,12 @@ export class DronGameApp {
   private activeInfoTab: InfoTab = 'brief';
   private infoCollapsed = false;
   private consoleCollapsed = false;
+  private syntaxTimer: number | null = null;
 
   // Cached DOM references
   private missionBtnEl!: HTMLButtonElement;
   private langBtns = new Map<LanguageId, HTMLButtonElement>();
+  private soundBtnEl!: HTMLButtonElement;
   private userNameEl!: HTMLElement;
   private userStarsEl!: HTMLElement;
   private infoBodyEl!: HTMLElement;
@@ -40,6 +47,7 @@ export class DronGameApp {
   private briefDescEl!: HTMLElement;
   private hintTextEl!: HTMLElement;
   private fileLabelEl!: HTMLElement;
+  private syntaxStatusEl!: HTMLElement;
   private consolePanelEl!: HTMLElement;
   private consoleBodyEl!: HTMLElement;
   private consoleToggleBtn!: HTMLButtonElement;
@@ -67,8 +75,9 @@ export class DronGameApp {
   constructor(root: HTMLElement) {
     this.root = root;
     this.renderShell();
-    this.initSceneAndEditor();
+    this.initSceneAndEditors();
     this.bindUIEvents();
+    this.syncSoundButton();
 
     const existing = authStorage.getCurrentUser();
     if (existing) {
@@ -100,6 +109,7 @@ export class DronGameApp {
         </nav>
 
         <div class="topbar-group topbar-user">
+          <button id="btn-sound-toggle" class="btn-subtle" type="button" title="Włącz lub wycisz dźwięk drona">Dźwięk: Wł.</button>
           <span class="user-stars" id="user-stars-total" title="Zdobyte gwiazdki">★ 0/36</span>
           <span class="user-name" id="user-display-name">Gość</span>
           <button id="btn-logout" class="btn-subtle" type="button">Wyloguj</button>
@@ -116,6 +126,7 @@ export class DronGameApp {
                 <button class="info-tab" data-info-tab="hint" role="tab" type="button">Podpowiedź</button>
               </div>
               <div class="info-tabs-right">
+                <span class="syntax-status" id="syntax-status"></span>
                 <span class="file-indicator" id="editor-file-label">mission_1_1.py</span>
                 <button id="btn-toggle-info" class="btn-icon-text" type="button" title="Zwiń lub rozwiń panel opisu">Zwiń</button>
               </div>
@@ -156,7 +167,7 @@ export class DronGameApp {
                   )
                   .join('')}
               </div>
-              <button id="btn-reset-code" class="btn-subtle" type="button" title="Przywróć kod startowy">Szablon</button>
+              <button id="btn-reset-code" class="btn-subtle" type="button" title="Przywróć szablon startowy">Szablon</button>
             </div>
           </div>
 
@@ -256,6 +267,7 @@ export class DronGameApp {
     for (const l of LANGUAGES) {
       this.langBtns.set(l.id, this.root.querySelector(`#lang-btn-${l.id}`)!);
     }
+    this.soundBtnEl = this.root.querySelector('#btn-sound-toggle')!;
     this.userNameEl = this.root.querySelector('#user-display-name')!;
     this.userStarsEl = this.root.querySelector('#user-stars-total')!;
     this.infoBodyEl = this.root.querySelector('#info-body')!;
@@ -268,6 +280,7 @@ export class DronGameApp {
     this.briefDescEl = this.root.querySelector('#brief-desc')!;
     this.hintTextEl = this.root.querySelector('#hint-text')!;
     this.fileLabelEl = this.root.querySelector('#editor-file-label')!;
+    this.syntaxStatusEl = this.root.querySelector('#syntax-status')!;
     this.consolePanelEl = this.root.querySelector('#console-panel')!;
     this.consoleBodyEl = this.root.querySelector('#console-body')!;
     this.consoleToggleBtn = this.root.querySelector('#btn-toggle-console')!;
@@ -293,7 +306,7 @@ export class DronGameApp {
     this.authTabRegister = this.root.querySelector('#auth-tab-register')!;
   }
 
-  private initSceneAndEditor(): void {
+  private initSceneAndEditors(): void {
     const viewport = this.root.querySelector<HTMLElement>('#viewport-3d')!;
     this.scene = new DroneScene(viewport, {
       onEventStart: (ev) => this.handleSimEventStart(ev),
@@ -304,12 +317,23 @@ export class DronGameApp {
     const editorHost = this.root.querySelector<HTMLElement>('#editor-host')!;
     this.editor = new CodeEditor(editorHost, {
       onChange: (code) => {
-        if (this.user) {
+        if (this.user && this.currentLang !== 'blocks') {
           authStorage.saveCodeDraft(this.user.username, this.currentLevel.id, this.currentLang, code);
         }
+        this.scheduleSyntaxCheck();
       },
       onRunShortcut: () => this.runMission(false),
     });
+
+    this.blockEditor = new BlockEditor(editorHost, {
+      onChange: (serialized) => {
+        if (this.user) {
+          authStorage.saveCodeDraft(this.user.username, this.currentLevel.id, 'blocks', serialized);
+        }
+      },
+      onSnapSound: () => soundEngine.playBlockSnap(),
+    });
+    this.blockEditor.setVisible(false);
   }
 
   private bindUIEvents(): void {
@@ -317,7 +341,12 @@ export class DronGameApp {
       btn.addEventListener('click', () => this.selectLanguage(langId));
     }
 
-    // Tabbed Brief / API / Hint panel (never stacks vertically on top of editor)
+    this.soundBtnEl.addEventListener('click', () => {
+      soundEngine.toggle();
+      this.syncSoundButton();
+    });
+
+    // Tabbed Brief / API / Hint panel
     this.root.querySelectorAll<HTMLButtonElement>('[data-info-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tab = btn.dataset.infoTab as InfoTab;
@@ -357,19 +386,20 @@ export class DronGameApp {
       });
     });
 
-    // Camera controls in dedicated top bar
+    // Camera controls
     this.root.querySelector('#btn-reset-camera')!.addEventListener('click', () => this.scene.resetCamera());
     this.root.querySelector('#btn-zoom-in')!.addEventListener('click', () => this.scene.zoomBy(0.84));
     this.root.querySelector('#btn-zoom-out')!.addEventListener('click', () => this.scene.zoomBy(1.18));
 
-    // Reset code to template
+    // Reset code/blocks to template
     this.root.querySelector('#btn-reset-code')!.addEventListener('click', () => {
-      const template = this.currentLevel.starterCode[this.currentLang];
-      this.editor.setValue(template);
+      const template = this.getStarterSource(this.currentLevel, this.currentLang);
+      this.setActiveEditorValue(template);
       if (this.user) {
         authStorage.saveCodeDraft(this.user.username, this.currentLevel.id, this.currentLang, template);
       }
       this.resetSimulation();
+      this.scheduleSyntaxCheck();
     });
 
     this.root.querySelector('#btn-clear-console')!.addEventListener('click', () => {
@@ -405,6 +435,7 @@ export class DronGameApp {
     });
 
     this.root.querySelector('#btn-logout')!.addEventListener('click', () => {
+      soundEngine.stopRotor();
       authStorage.logout();
       this.user = null;
       this.updateUserHeader();
@@ -431,6 +462,78 @@ export class DronGameApp {
       splitter.classList.remove('is-dragging');
       document.body.style.userSelect = '';
     });
+  }
+
+  private syncSoundButton(): void {
+    const on = soundEngine.isEnabled();
+    this.soundBtnEl.textContent = on ? 'Dźwięk: Wł.' : 'Dźwięk: Wył.';
+    this.soundBtnEl.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  private getStarterSource(level: LevelDef, lang: LanguageId): string {
+    if (lang === 'blocks') {
+      return getStarterBlocksJson(level.id);
+    }
+    return level.starterCode[lang];
+  }
+
+  private getActiveEditorValue(): string {
+    return this.currentLang === 'blocks' ? this.blockEditor.getValue() : this.editor.getValue();
+  }
+
+  private setActiveEditorValue(val: string): void {
+    if (this.currentLang === 'blocks') {
+      this.blockEditor.setValue(val);
+    } else {
+      this.editor.setValue(val);
+    }
+  }
+
+  private setActiveEditorLine(line: number | null): void {
+    if (this.currentLang === 'blocks') {
+      this.blockEditor.setActiveLine(line);
+    } else {
+      this.editor.setActiveLine(line);
+    }
+  }
+
+  private setActiveEditorErrorLine(line: number | null): void {
+    if (this.currentLang === 'blocks') {
+      this.blockEditor.setErrorLine(line);
+    } else {
+      this.editor.setErrorLine(line);
+    }
+  }
+
+  private scheduleSyntaxCheck(): void {
+    if (this.syntaxTimer !== null) {
+      window.clearTimeout(this.syntaxTimer);
+    }
+    if (this.currentLang === 'blocks') {
+      this.syntaxStatusEl.textContent = '';
+      this.syntaxStatusEl.className = 'syntax-status';
+      return;
+    }
+    this.syntaxTimer = window.setTimeout(() => {
+      const code = this.editor.getValue();
+      if (!code.trim()) {
+        this.syntaxStatusEl.textContent = '';
+        this.syntaxStatusEl.className = 'syntax-status';
+        return;
+      }
+      try {
+        parseProgram(this.currentLang, code);
+        this.syntaxStatusEl.textContent = 'Składnia OK';
+        this.syntaxStatusEl.className = 'syntax-status is-ok';
+        this.syntaxStatusEl.title = 'Brak błędów składniowych';
+      } catch (err) {
+        const line = err instanceof ParseError ? err.line : 1;
+        const msg = err instanceof Error ? err.message : 'Błąd składni';
+        this.syntaxStatusEl.textContent = `Błąd w linii ${line}`;
+        this.syntaxStatusEl.className = 'syntax-status is-err';
+        this.syntaxStatusEl.title = msg;
+      }
+    }, 320);
   }
 
   private selectInfoTab(tab: InfoTab): void {
@@ -511,33 +614,56 @@ export class DronGameApp {
   private selectLanguage(lang: LanguageId): void {
     if (this.currentLang === lang) return;
     if (this.user) {
-      authStorage.saveCodeDraft(this.user.username, this.currentLevel.id, this.currentLang, this.editor.getValue());
+      authStorage.saveCodeDraft(
+        this.user.username,
+        this.currentLevel.id,
+        this.currentLang,
+        this.getActiveEditorValue()
+      );
       authStorage.setPreferredLanguage(this.user.username, lang);
     }
     this.currentLang = lang;
     this.syncLanguageUI();
     this.loadEditorCodeForCurrentLevel();
     this.resetSimulation();
+    soundEngine.playUiClick();
   }
 
   private syncLanguageUI(): void {
     for (const [id, btn] of this.langBtns) {
       btn.classList.toggle('is-active', id === this.currentLang);
     }
+    const isBlocks = this.currentLang === 'blocks';
+    this.editor.setVisible(!isBlocks);
+    this.blockEditor.setVisible(isBlocks);
+
     const meta = LANGUAGES.find((l) => l.id === this.currentLang)!;
-    this.fileLabelEl.textContent = `mission_${this.currentLevel.number.replace('.', '_')}${meta.fileExt}`;
-    this.editor.setLanguage(this.currentLang);
+    this.fileLabelEl.textContent = isBlocks
+      ? `program_${this.currentLevel.number.replace('.', '_')}`
+      : `mission_${this.currentLevel.number.replace('.', '_')}${meta.fileExt}`;
+    this.briefTargetsEl.innerHTML = `
+      <span>★★ ≤ ${this.currentLevel.stars.maxSteps} kroków</span>
+      <span>★★★ ≤ ${this.currentLevel.stars.maxLines} ${isBlocks ? 'klocków' : 'linii'}</span>
+    `;
+
+    if (!isBlocks) {
+      this.editor.setLanguage(this.currentLang);
+    }
     this.renderApiDrawer();
+    this.scheduleSyntaxCheck();
   }
 
   private renderApiDrawer(): void {
     const snippets = getApiSnippets(this.currentLang);
+    const isBlocks = this.currentLang === 'blocks';
     this.apiSectionEl.innerHTML = `
       <div class="api-grid">
         ${snippets
           .map(
             (s, i) => `
-          <button class="api-item" data-snippet-idx="${i}" type="button" title="Kliknij, aby wstawić do edytora">
+          <button class="api-item" data-snippet-idx="${i}" type="button" ${
+              isBlocks ? 'disabled' : 'title="Kliknij, aby wstawić do edytora"'
+            }>
             <code>${s.code.replace(/</g, '&lt;')}</code>
             <small>${s.desc}</small>
           </button>
@@ -546,19 +672,22 @@ export class DronGameApp {
           .join('')}
       </div>
     `;
-    this.apiSectionEl.querySelectorAll<HTMLButtonElement>('.api-item').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const idx = Number(btn.dataset.snippetIdx);
-        const sn = snippets[idx];
-        if (sn) this.editor.insertSnippet(sn.code);
+    if (!isBlocks) {
+      this.apiSectionEl.querySelectorAll<HTMLButtonElement>('.api-item').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.snippetIdx);
+          const sn = snippets[idx];
+          if (sn) this.editor.insertSnippet(sn.code);
+        });
       });
-    });
+    }
   }
 
   private loadEditorCodeForCurrentLevel(): void {
     const saved = this.user?.savedCode[this.currentLevel.id]?.[this.currentLang];
-    const code = saved ?? this.currentLevel.starterCode[this.currentLang];
-    this.editor.setValue(code);
+    const source = saved ?? this.getStarterSource(this.currentLevel, this.currentLang);
+    this.setActiveEditorValue(source);
+    this.scheduleSyntaxCheck();
   }
 
   loadLevel(level: LevelDef): void {
@@ -566,6 +695,7 @@ export class DronGameApp {
     this.lastRunResult = null;
     this.isPlaying = false;
     this.isPaused = false;
+    soundEngine.stopRotor();
     this.hideOutcome();
     this.selectInfoTab('brief');
 
@@ -575,7 +705,7 @@ export class DronGameApp {
     this.briefDescEl.textContent = level.briefing;
     this.briefTargetsEl.innerHTML = `
       <span>★★ ≤ ${level.stars.maxSteps} kroków</span>
-      <span>★★★ ≤ ${level.stars.maxLines} linii</span>
+      <span>★★★ ≤ ${level.stars.maxLines} ${this.currentLang === 'blocks' ? 'klocków' : 'linii'}</span>
     `;
     this.hintTextEl.textContent = level.hint;
 
@@ -589,7 +719,10 @@ export class DronGameApp {
     this.updatePlaybackButtons();
 
     this.consoleBodyEl.innerHTML = '';
-    this.appendConsole('info', `Misja ${level.number} (${level.title}) gotowa. Skrót uruchomienia: Ctrl+Enter.`);
+    this.appendConsole(
+      'info',
+      `Misja ${level.number} (${level.title}) gotowa. Kliknij Uruchom lub naciśnij Ctrl+Enter.`
+    );
   }
 
   private renderCampaignModal(): void {
@@ -644,25 +777,26 @@ export class DronGameApp {
 
   private runMission(stepOnce: boolean): void {
     this.hideOutcome();
-    this.editor.setActiveLine(null);
-    this.editor.setErrorLine(null);
+    this.setActiveEditorLine(null);
+    this.setActiveEditorErrorLine(null);
     this.consoleBodyEl.innerHTML = '';
 
-    const code = this.editor.getValue();
+    const source = this.getActiveEditorValue();
     if (this.user) {
-      authStorage.saveCodeDraft(this.user.username, this.currentLevel.id, this.currentLang, code);
+      authStorage.saveCodeDraft(this.user.username, this.currentLevel.id, this.currentLang, source);
     }
 
-    const result = executeProgram(this.currentLang, code, this.currentLevel);
+    const result = executeProgram(this.currentLang, source, this.currentLevel);
     this.lastRunResult = result;
 
     if (result.error && result.events.length === 0) {
+      soundEngine.stopRotor();
       if (this.consoleCollapsed) {
         this.consoleCollapsed = false;
         this.consolePanelEl.classList.remove('is-collapsed');
         this.consoleToggleBtn.textContent = 'Konsola ▾';
       }
-      this.editor.setErrorLine(result.error.line);
+      this.setActiveEditorErrorLine(result.error.line);
       this.appendConsole('error', `Linia ${result.error.line}: ${result.error.message}`);
       this.showOutcome(result);
       return;
@@ -673,6 +807,9 @@ export class DronGameApp {
     this.isPaused = stepOnce;
     this.updatePlaybackButtons();
 
+    if (!stepOnce) {
+      soundEngine.startRotor();
+    }
     this.scene.setSpeed(this.speed);
     this.scene.playEvents(result.events, initialSnap, stepOnce);
   }
@@ -681,10 +818,12 @@ export class DronGameApp {
     if (!this.lastRunResult) return;
     if (this.isPlaying && !this.isPaused) {
       this.scene.pause();
+      soundEngine.stopRotor();
       this.isPaused = true;
       this.isPlaying = false;
     } else {
       this.scene.resume();
+      soundEngine.startRotor();
       this.isPaused = false;
       this.isPlaying = true;
     }
@@ -696,6 +835,7 @@ export class DronGameApp {
       this.runMission(true);
       return;
     }
+    soundEngine.stopRotor();
     this.isPaused = true;
     this.isPlaying = false;
     this.scene.stepForward();
@@ -704,11 +844,12 @@ export class DronGameApp {
 
   private resetSimulation(): void {
     this.scene.stopPlayback();
+    soundEngine.stopRotor();
     this.lastRunResult = null;
     this.isPlaying = false;
     this.isPaused = false;
-    this.editor.setActiveLine(null);
-    this.editor.setErrorLine(null);
+    this.setActiveEditorLine(null);
+    this.setActiveEditorErrorLine(null);
     this.hideOutcome();
 
     const snap = new DroneSimulator(this.currentLevel).getSnapshot();
@@ -723,16 +864,27 @@ export class DronGameApp {
   }
 
   private handleSimEventStart(ev: SimEvent): void {
-    this.editor.setActiveLine(ev.line);
+    this.setActiveEditorLine(ev.line);
+    soundEngine.playEvent(ev.type);
+
     if (ev.type === 'log' && ev.message) {
       this.appendConsole('info', ev.message);
     } else if (ev.type === 'scan' && ev.message) {
       this.appendConsole('info', ev.message);
-    } else if ((ev.type === 'pickup' || ev.type === 'drop' || ev.type === 'activate' || ev.type === 'charge') && ev.message) {
+    } else if (
+      (ev.type === 'pickup' || ev.type === 'drop' || ev.type === 'activate' || ev.type === 'charge') &&
+      ev.message
+    ) {
       this.appendConsole('log', ev.message);
-    } else if (ev.type === 'crash' || ev.type === 'laser_hit' || ev.type === 'battery_empty' || ev.type === 'incomplete') {
-      this.editor.setErrorLine(ev.line);
-      this.appendConsole('error', `Linia ${ev.line}: ${ev.message ?? 'Błąd symulacji.'}`);
+    } else if (
+      ev.type === 'crash' ||
+      ev.type === 'laser_hit' ||
+      ev.type === 'battery_empty' ||
+      ev.type === 'incomplete'
+    ) {
+      this.setActiveEditorErrorLine(ev.line);
+      const loc = this.currentLang === 'blocks' ? `Klocek #${ev.line}` : `Linia ${ev.line}`;
+      this.appendConsole('error', `${loc}: ${ev.message ?? 'Błąd symulacji.'}`);
     } else if (ev.type === 'victory') {
       this.appendConsole('success', ev.message ?? 'Misja zaliczona.');
     }
@@ -741,13 +893,14 @@ export class DronGameApp {
   private handlePlaybackComplete(): void {
     this.isPlaying = false;
     this.isPaused = false;
+    soundEngine.stopRotor();
     this.updatePlaybackButtons();
 
     const res = this.lastRunResult;
     if (!res) return;
 
     if (res.error && res.error.phase === 'runtime') {
-      this.editor.setErrorLine(res.error.line);
+      this.setActiveEditorErrorLine(res.error.line);
       this.appendConsole('error', `Linia ${res.error.line}: ${res.error.message}`);
     }
 
@@ -807,6 +960,7 @@ export class DronGameApp {
   private showOutcome(result: RunResult): void {
     const currIdx = CAMPAIGN_LEVELS.findIndex((l) => l.id === this.currentLevel.id);
     const nextLevel = currIdx >= 0 && currIdx < CAMPAIGN_LEVELS.length - 1 ? CAMPAIGN_LEVELS[currIdx + 1] : null;
+    const unitLabel = this.currentLang === 'blocks' ? 'Klocki' : 'Linie';
 
     const starsHtml = [1, 2, 3]
       .map((n) => `<span class="outcome-star${n <= result.starsEarned ? ' is-earned' : ''}">★</span>`)
@@ -814,10 +968,10 @@ export class DronGameApp {
 
     const winDetail =
       result.starsEarned === 3
-        ? 'Pełna liczba gwiazdek za optymalną trasę i zwięzły kod.'
+        ? 'Pełna liczba gwiazdek za optymalną trasę i zwięzły program.'
         : result.starsEarned === 2
-        ? 'Cel osiągnięty. Skróć kod, aby zdobyć trzecią gwiazdkę.'
-        : 'Cel osiągnięty. Zoptymalizuj kroki i kod, aby poprawić wynik.';
+        ? 'Cel osiągnięty. Skróć program, aby zdobyć trzecią gwiazdkę.'
+        : 'Cel osiągnięty. Zoptymalizuj trasę i liczbę instrukcji.';
     const outcomeCopy = result.success ? winDetail : (result.outcomeReason ?? '');
 
     this.outcomeDockEl.innerHTML = `
@@ -828,12 +982,12 @@ export class DronGameApp {
           </strong>
           <span class="outcome-stars">${starsHtml}</span>
           <span class="outcome-stat">Kroki: ${result.stepsUsed}/${this.currentLevel.stars.maxSteps}</span>
-          <span class="outcome-stat">Linie: ${result.codeLines}/${this.currentLevel.stars.maxLines}</span>
+          <span class="outcome-stat">${unitLabel}: ${result.codeLines}/${this.currentLevel.stars.maxLines}</span>
         </div>
         <p class="outcome-msg">${outcomeCopy}</p>
       </div>
       <div class="outcome-actions">
-        <button id="btn-outcome-retry" class="btn-outline" type="button">Popraw kod</button>
+        <button id="btn-outcome-retry" class="btn-outline" type="button">Popraw</button>
         ${
           result.success && nextLevel
             ? `<button id="btn-outcome-next" class="btn-primary" type="button">Następna misja (${nextLevel.number})</button>`
