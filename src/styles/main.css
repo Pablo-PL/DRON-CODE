@@ -1,7 +1,6 @@
-/* DronLab — Daylight Robotics Test Chamber Design System
-   Grounded in physical robotics hardware & architectural concrete lab benches:
-   cool concrete ground (#eceff2), matte aluminum panels (#f8f9fa), carbon ink (#171a1f),
-   aviation safety orange (#d64515), industrial cobalt (#1e5aa8), aviation green (#1f7a4c). */
+/* DronLab — Precision Robotics Workbench Design System
+   Light concrete ground (#eceff2) + neutral anodized graphite dark mode (#1c1d1f),
+   plus 4 grounded thematic palettes: Laboratorium, Magazyn paczek, Misja ratunkowa, Eko-patrol. */
 
 :root {
   --ground: #eceff2;
@@ -28,11 +27,137 @@
   --danger: #c42828;
   --danger-tint: #fceaea;
 
+  --blk-action-bg: #fdf3ef;
+  --blk-action-border: #e4b6a6;
+  --blk-action-ink: #5c1e09;
+  --blk-action-active: #fbd9cc;
+
+  --blk-ctrl-bg: #eef4fb;
+  --blk-ctrl-border: #b4cbe6;
+  --blk-ctrl-ink: #13396b;
+
+  --tok-kw: #1e5aa8;
+  --tok-builtin: #b43c12;
+  --tok-fn: #0e5a6f;
+  --tok-str: #1f7a4c;
+  --tok-num: #9a3412;
+  --tok-comment: #5b6570;
+
   --font-ui: 'Helvetica Neue', 'Noto Sans', 'Liberation Sans', 'Segoe UI', sans-serif;
   --font-code: 'Cascadia Code', 'Liberation Mono', 'Menlo', 'Consolas', monospace;
 
   --radius: 4px;
   --radius-md: 6px;
+}
+
+/* Thematic World Accent Harmonies (Light) */
+:root[data-world-theme='logistics'] {
+  --brand: #b86c08;
+  --brand-hover: #965705;
+  --brand-tint: #fbf1de;
+  --accent: #24598c;
+  --accent-tint: #e8f0f8;
+  --blk-action-bg: #fbf6eb;
+  --blk-action-border: #dfc48e;
+  --blk-action-ink: #543204;
+  --blk-action-active: #f7e4bc;
+}
+
+:root[data-world-theme='rescue'] {
+  --brand: #c42828;
+  --brand-hover: #a01f1f;
+  --brand-tint: #fceaea;
+  --accent: #1e5aa8;
+  --accent-tint: #e8f0fa;
+  --blk-action-bg: #fdf1f1;
+  --blk-action-border: #e5b2b2;
+  --blk-action-ink: #5f1212;
+  --blk-action-active: #f9d4d4;
+}
+
+:root[data-world-theme='eco'] {
+  --brand: #256f3d;
+  --brand-hover: #1c572f;
+  --brand-tint: #e6f4ea;
+  --accent: #17668c;
+  --accent-tint: #e6f2f8;
+  --blk-action-bg: #eef7f0;
+  --blk-action-border: #abd3b6;
+  --blk-action-ink: #143f22;
+  --blk-action-active: #d3ecd9;
+}
+
+/* Neutral Matte Graphite Dark Mode (achromatic hardware carbon, WCAG AA+ contrast) */
+:root[data-ui-mode='dark'] {
+  --ground: #1c1d1f;
+  --surface: #232527;
+  --surface-well: #17181a;
+  --surface-recess: #2b2d30;
+  --border: #3a3d42;
+  --border-strong: #52575e;
+
+  --ink: #f0f2f4;
+  --ink-secondary: #cfd4da;
+  --text-muted: #9da4ad;
+
+  --brand: #e25a2b;
+  --brand-hover: #f06d40;
+  --brand-tint: #35231d;
+
+  --accent: #5e97e0;
+  --accent-tint: #1e2a38;
+
+  --ok: #4ea874;
+  --ok-tint: #1b2e23;
+  --warn: #d99438;
+  --danger: #e25858;
+  --danger-tint: #381e1e;
+
+  --blk-action-bg: #2c211d;
+  --blk-action-border: #784836;
+  --blk-action-ink: #f5d3c6;
+  --blk-action-active: #472c22;
+
+  --blk-ctrl-bg: #1e2733;
+  --blk-ctrl-border: #405b7a;
+  --blk-ctrl-ink: #cde0f5;
+
+  --tok-kw: #7cb3f4;
+  --tok-builtin: #f0976c;
+  --tok-fn: #7dc7cc;
+  --tok-str: #82c99d;
+  --tok-num: #e8b36b;
+  --tok-comment: #9199a3;
+}
+
+:root[data-ui-mode='dark'][data-world-theme='logistics'] {
+  --brand: #d89020;
+  --brand-hover: #e5a33a;
+  --brand-tint: #332a1b;
+  --blk-action-bg: #2c261b;
+  --blk-action-border: #735a2b;
+  --blk-action-ink: #f5e2ba;
+  --blk-action-active: #45371e;
+}
+
+:root[data-ui-mode='dark'][data-world-theme='rescue'] {
+  --brand: #dc4646;
+  --brand-hover: #e95e5e;
+  --brand-tint: #381e1e;
+  --blk-action-bg: #301d1d;
+  --blk-action-border: #7d3a3a;
+  --blk-action-ink: #f8cece;
+  --blk-action-active: #4a2323;
+}
+
+:root[data-ui-mode='dark'][data-world-theme='eco'] {
+  --brand: #489c62;
+  --brand-hover: #5bb075;
+  --brand-tint: #1b2e21;
+  --blk-action-bg: #1d2b21;
+  --blk-action-border: #3a6b48;
+  --blk-action-ink: #cbe8d3;
+  --blk-action-active: #27422f;
 }
 
 *,
@@ -65,7 +190,8 @@ body {
 
 button,
 input,
-textarea {
+textarea,
+select {
   font-family: inherit;
   color: inherit;
 }
@@ -78,13 +204,14 @@ button {
 
 button:focus-visible,
 input:focus-visible,
-textarea:focus-visible {
+textarea:focus-visible,
+select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
 /* =========================================================================
-   TOP COMMAND BAR (single compact 44px row, never wraps into tall stack)
+   TOP COMMAND BAR (single compact 44px row)
    ========================================================================= */
 .topbar {
   height: 44px;
@@ -137,7 +264,7 @@ textarea:focus-visible {
   background: var(--surface-well);
   border: 1px solid var(--border);
   font-size: 13px;
-  max-width: 240px;
+  max-width: 230px;
 }
 
 .mission-picker-btn:hover {
@@ -191,7 +318,7 @@ textarea:focus-visible {
 .lang-btn.is-active {
   background: var(--surface-well);
   color: var(--accent);
-  box-shadow: 0 1px 2px rgba(23, 26, 31, 0.08);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
 .topbar-user {
@@ -211,6 +338,12 @@ textarea:focus-visible {
 }
 
 /* Shared Button Primitives */
+.btn-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .btn-primary {
   display: inline-flex;
   align-items: center;
@@ -345,7 +478,7 @@ textarea:focus-visible {
 }
 
 /* =========================================================================
-   LEFT PANE: TABBED INFO BAR (Zadanie / Komendy / Podpowiedź)
+   LEFT PANE: TABBED INFO BAR
    ========================================================================= */
 .info-panel {
   border-bottom: 1px solid var(--border);
@@ -399,6 +532,20 @@ textarea:focus-visible {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
+}
+
+.syntax-status {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.syntax-status.is-ok {
+  color: var(--ok);
+}
+
+.syntax-status.is-err {
+  color: var(--danger);
 }
 
 .info-body {
@@ -469,7 +616,7 @@ textarea:focus-visible {
   border: 1px solid var(--border);
 }
 
-.api-item:hover {
+.api-item:hover:not(:disabled) {
   border-color: var(--accent);
   background: var(--accent-tint);
 }
@@ -492,7 +639,7 @@ textarea:focus-visible {
 }
 
 /* =========================================================================
-   CODE EDITOR (Light Studio Paper Well — High Contrast, Maximum Height)
+   CODE EDITOR + LIVE AUTOCOMPLETE
    ========================================================================= */
 .editor-host {
   flex: 1;
@@ -600,33 +747,32 @@ textarea:focus-visible {
 }
 
 .code-textarea::selection {
-  background: rgba(30, 90, 168, 0.2);
+  background: rgba(94, 151, 224, 0.28);
 }
 
-/* Crisp Light-Paper Syntax Tokens */
 .tok-keyword {
-  color: #1e5aa8;
+  color: var(--tok-kw);
   font-weight: 600;
 }
 .tok-builtin {
-  color: #b43c12;
+  color: var(--tok-builtin);
   font-weight: 600;
 }
 .tok-fn {
-  color: #0e5a6f;
+  color: var(--tok-fn);
 }
 .tok-string {
-  color: #1f7a4c;
+  color: var(--tok-str);
 }
 .tok-number {
-  color: #9a3412;
+  color: var(--tok-num);
 }
 .tok-comment {
-  color: #5b6570;
+  color: var(--tok-comment);
   font-style: italic;
 }
 .tok-meta {
-  color: #4a535e;
+  color: var(--text-muted);
 }
 
 /* Caret-Anchored Code Autocomplete Popup */
@@ -647,7 +793,7 @@ textarea:focus-visible {
   background: var(--surface-well);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
-  box-shadow: 0 8px 24px rgba(23, 26, 31, 0.16);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
   overflow: hidden;
   font-family: var(--font-ui);
 }
@@ -745,21 +891,6 @@ textarea:focus-visible {
   color: var(--text-muted);
 }
 
-/* Live Syntax Status Indicator */
-.syntax-status {
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.syntax-status.is-ok {
-  color: var(--ok);
-}
-
-.syntax-status.is-err {
-  color: var(--danger);
-}
-
 /* =========================================================================
    VISUAL BLOCK EDITOR WORKBENCH (Bloczki)
    ========================================================================= */
@@ -815,9 +946,9 @@ textarea:focus-visible {
 }
 
 .blk-pal-btn.is-action {
-  background: #fdf3ef;
-  border-color: #e4b6a6;
-  color: #5c1e09;
+  background: var(--blk-action-bg);
+  border-color: var(--blk-action-border);
+  color: var(--blk-action-ink);
 }
 
 .blk-pal-btn.is-action:hover {
@@ -826,9 +957,9 @@ textarea:focus-visible {
 }
 
 .blk-pal-btn.is-control {
-  background: #eef4fb;
-  border-color: #b4cbe6;
-  color: #13396b;
+  background: var(--blk-ctrl-bg);
+  border-color: var(--blk-ctrl-border);
+  color: var(--blk-ctrl-ink);
 }
 
 .blk-pal-btn.is-control:hover {
@@ -938,13 +1069,13 @@ textarea:focus-visible {
 }
 
 .blk-node.is-action {
-  background: #fdf3ef;
-  border-color: #e4b6a6;
+  background: var(--blk-action-bg);
+  border-color: var(--blk-action-border);
 }
 
 .blk-node.is-control {
-  background: #eef4fb;
-  border-color: #b4cbe6;
+  background: var(--blk-ctrl-bg);
+  border-color: var(--blk-ctrl-border);
 }
 
 .blk-node.is-drop-over {
@@ -953,7 +1084,7 @@ textarea:focus-visible {
 }
 
 .blk-node.is-active {
-  background: #fbd9cc;
+  background: var(--blk-action-active);
   border-color: var(--brand);
   outline: 2px solid var(--brand);
   outline-offset: -1px;
@@ -1004,7 +1135,7 @@ textarea:focus-visible {
   height: 22px;
   border-radius: 3px;
   border: 1px solid var(--border);
-  background: var(--surface);
+  background: var(--surface-well);
   font-weight: 700;
   font-size: 13px;
   line-height: 1;
@@ -1032,7 +1163,7 @@ textarea:focus-visible {
   padding: 0 6px;
   border-radius: 3px;
   border: 1px solid var(--border-strong);
-  background: var(--surface);
+  background: var(--surface-well);
   font-family: var(--font-ui);
   font-size: 12.5px;
   font-weight: 600;
@@ -1052,7 +1183,7 @@ textarea:focus-visible {
   border-radius: 3px;
   font-size: 12px;
   font-weight: 700;
-  color: var(--text-muted);
+  color: var(--ink-secondary);
   border: 1px solid transparent;
 }
 
@@ -1129,7 +1260,7 @@ textarea:focus-visible {
 .speed-btn.is-active {
   background: var(--surface-well);
   color: var(--ink);
-  box-shadow: 0 1px 2px rgba(23, 26, 31, 0.08);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
 .console-panel {
@@ -1202,7 +1333,7 @@ textarea:focus-visible {
 }
 
 /* =========================================================================
-   RIGHT PANE: DEDICATED TELEMETRY BAR + 100% UNOBSTRUCTED 3D STAGE + DOCK
+   RIGHT PANE: DEDICATED TELEMETRY + THEME BAR + 100% UNOBSTRUCTED 3D STAGE
    ========================================================================= */
 .viewport-bar {
   min-height: 40px;
@@ -1270,10 +1401,33 @@ textarea:focus-visible {
   gap: 6px;
 }
 
-.camera-hint {
-  font-size: 12px;
-  color: var(--text-muted);
+.theme-picker-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin-right: 4px;
+}
+
+.theme-picker-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.theme-select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-well);
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.theme-select:hover {
+  border-color: var(--border-strong);
 }
 
 .btn-cam-sq {
@@ -1310,7 +1464,7 @@ textarea:focus-visible {
   cursor: grabbing;
 }
 
-/* Docked Outcome Strip below the 3D canvas (NEVER overlaps the drone!) */
+/* Docked Outcome Strip below 3D canvas */
 .outcome-dock {
   display: none;
   align-items: center;
@@ -1360,7 +1514,7 @@ textarea:focus-visible {
 }
 
 .outcome-star {
-  color: #cbd2da;
+  color: var(--border-strong);
 }
 
 .outcome-star.is-earned {
@@ -1392,7 +1546,7 @@ textarea:focus-visible {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(23, 26, 31, 0.56);
+  background: rgba(16, 18, 20, 0.62);
   display: none;
   align-items: center;
   justify-content: center;
@@ -1410,7 +1564,7 @@ textarea:focus-visible {
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
-  box-shadow: 0 16px 40px rgba(23, 26, 31, 0.24);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.3);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1500,7 +1654,7 @@ textarea:focus-visible {
 
 .level-card-stars {
   font-size: 13px;
-  color: #cbd2da;
+  color: var(--border-strong);
 }
 
 .level-card-stars .earned {
@@ -1525,7 +1679,7 @@ textarea:focus-visible {
 .auth-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(23, 26, 31, 0.48);
+  background: rgba(16, 18, 20, 0.56);
   display: none;
   align-items: center;
   justify-content: center;
@@ -1542,7 +1696,7 @@ textarea:focus-visible {
   background: var(--surface-well);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
-  box-shadow: 0 18px 44px rgba(23, 26, 31, 0.26);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.32);
   padding: 24px;
 }
 
@@ -1581,7 +1735,7 @@ textarea:focus-visible {
 .auth-tab.is-active {
   background: var(--surface-well);
   color: var(--ink);
-  box-shadow: 0 1px 2px rgba(23, 26, 31, 0.08);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 
 .form-field {
@@ -1640,7 +1794,6 @@ textarea:focus-visible {
 
 /* =========================================================================
    RESPONSIVE LAYOUT (Narrow Preview Panes & Tablets <= 860px)
-   3D Chamber on TOP (46% height, full width) | Workbench on BOTTOM (54%)
    ========================================================================= */
 @media (max-width: 860px) {
   .workspace {
@@ -1668,7 +1821,7 @@ textarea:focus-visible {
     display: none;
   }
 
-  .camera-hint,
+  .theme-picker-label,
   .file-indicator {
     display: none;
   }

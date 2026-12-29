@@ -1,10 +1,20 @@
-import { LanguageId, LevelDef, RunResult, SimEvent, UserProfile, WorldSnapshot } from '../types';
+import {
+  LanguageId,
+  LevelDef,
+  RunResult,
+  SimEvent,
+  UiMode,
+  UserProfile,
+  WorldSnapshot,
+  WorldThemeId,
+} from '../types';
 import { CAMPAIGN_LEVELS, getLevelById } from '../levels/campaign';
 import { DroneSimulator, DIR_NAMES } from '../engine/simulator';
 import { executeProgram, getApiSnippets, LANGUAGES, parseProgram } from '../lang';
 import { getStarterBlocksJson } from '../lang/blocks';
 import { ParseError } from '../lang/ast';
 import { DroneScene } from '../scene3d/DroneScene';
+import { getWorldTheme, WORLD_THEMES } from '../scene3d/themes';
 import { CodeEditor } from './CodeEditor';
 import { BlockEditor } from './BlockEditor';
 import { authStorage } from '../auth/storage';
@@ -12,11 +22,43 @@ import { soundEngine } from '../audio/soundEngine';
 
 type InfoTab = 'brief' | 'api' | 'hint';
 
+const WORLD_THEME_PREF_KEY = 'dronlab_world_theme_v1';
+const UI_MODE_PREF_KEY = 'dronlab_ui_mode_v1';
+
+// Clean minimal 14px functional hardware SVG icons
+const ICON_PLAY = `<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.8v10.4L13.2 8 4 2.8z"/></svg>`;
+const ICON_SUN = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="3.1"/><path d="M8 1.6v1.6M8 12.8v1.6M1.6 8h1.6M12.8 8h1.6M3.5 3.5l1.1 1.1M11.4 11.4l1.1 1.1M12.5 3.5l-1.1 1.1M4.6 11.4l-1.1 1.1"/></svg>`;
+const ICON_MOON = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.3 9.7A5.6 5.6 0 0 1 6.3 2.7a5.6 5.6 0 1 0 7 7z"/></svg>`;
+const ICON_SOUND_ON = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6h2.8L9 3v10L5.3 10H2.5V6z"/><path d="M11.4 5.4a3.6 3.6 0 0 1 0 5.2M13.3 3.6a6.2 6.2 0 0 1 0 8.8"/></svg>`;
+const ICON_SOUND_OFF = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6h2.8L9 3v10L5.3 10H2.5V6z"/><path d="M11.5 6l3 4M14.5 6l-3 4"/></svg>`;
+
+function readSavedTheme(): WorldThemeId {
+  try {
+    const v = window.localStorage?.getItem(WORLD_THEME_PREF_KEY);
+    if (v === 'lab' || v === 'logistics' || v === 'rescue' || v === 'eco') return v;
+  } catch {
+    // ignore
+  }
+  return 'lab';
+}
+
+function readSavedUiMode(): UiMode {
+  try {
+    const v = window.localStorage?.getItem(UI_MODE_PREF_KEY);
+    if (v === 'light' || v === 'dark') return v;
+  } catch {
+    // ignore
+  }
+  return 'light';
+}
+
 export class DronGameApp {
   private root: HTMLElement;
   private user: UserProfile | null = null;
   private currentLevel: LevelDef = CAMPAIGN_LEVELS[0];
   private currentLang: LanguageId = 'python';
+  private worldTheme: WorldThemeId = readSavedTheme();
+  private uiMode: UiMode = readSavedUiMode();
   private scene!: DroneScene;
   private editor!: CodeEditor;
   private blockEditor!: BlockEditor;
@@ -35,6 +77,8 @@ export class DronGameApp {
   private missionBtnEl!: HTMLButtonElement;
   private langBtns = new Map<LanguageId, HTMLButtonElement>();
   private soundBtnEl!: HTMLButtonElement;
+  private modeBtnEl!: HTMLButtonElement;
+  private themeSelectEl!: HTMLSelectElement;
   private userNameEl!: HTMLElement;
   private userStarsEl!: HTMLElement;
   private infoBodyEl!: HTMLElement;
@@ -60,6 +104,7 @@ export class DronGameApp {
   private hudBatteryTextEl!: HTMLElement;
   private hudBatteryFillEl!: HTMLElement;
   private hudCargoItemEl!: HTMLElement;
+  private hudCargoLabelEl!: HTMLElement;
   private hudCargoTextEl!: HTMLElement;
   private outcomeDockEl!: HTMLElement;
   private campaignBackdropEl!: HTMLElement;
@@ -74,10 +119,13 @@ export class DronGameApp {
 
   constructor(root: HTMLElement) {
     this.root = root;
+    this.applyAppearanceAttrs();
     this.renderShell();
     this.initSceneAndEditors();
     this.bindUIEvents();
     this.syncSoundButton();
+    this.syncModeButton();
+    this.syncThemeUI();
 
     const existing = authStorage.getCurrentUser();
     if (existing) {
@@ -86,6 +134,11 @@ export class DronGameApp {
       this.loadLevel(CAMPAIGN_LEVELS[0]);
       this.openAuthOverlay(true);
     }
+  }
+
+  private applyAppearanceAttrs(): void {
+    document.documentElement.dataset.uiMode = this.uiMode;
+    document.documentElement.dataset.worldTheme = this.worldTheme;
   }
 
   private renderShell(): void {
@@ -102,14 +155,16 @@ export class DronGameApp {
         </div>
 
         <nav class="lang-switcher" aria-label="Wybór języka programowania">
-          ${LANGUAGES.map(
-            (l) =>
-              `<button id="lang-btn-${l.id}" class="lang-btn" data-lang="${l.id}" type="button">${l.label}</button>`
-          ).join('')}
+          ${LANGUAGES.map((l) => {
+            const label = l.id === 'javascript' ? 'JS' : l.label;
+            return `<button id="lang-btn-${l.id}" class="lang-btn" data-lang="${l.id}" type="button">${label}</button>`;
+          }).join('')}
         </nav>
 
         <div class="topbar-group topbar-user">
-          <button id="btn-sound-toggle" class="btn-subtle" type="button" title="Włącz lub wycisz dźwięk drona">Dźwięk: Wł.</button>
+          <button id="btn-ui-mode" class="btn-subtle btn-with-icon" type="button" title="Przełącz motyw jasny i ciemny"></button>
+          <button id="btn-sound-toggle" class="btn-subtle btn-with-icon" type="button" title="Włącz lub wycisz dźwięk drona"></button>
+          <span class="topbar-sep" aria-hidden="true"></span>
           <span class="user-stars" id="user-stars-total" title="Zdobyte gwiazdki">★ 0/36</span>
           <span class="user-name" id="user-display-name">Gość</span>
           <button id="btn-logout" class="btn-subtle" type="button">Wyloguj</button>
@@ -153,7 +208,7 @@ export class DronGameApp {
 
           <div class="exec-bar">
             <div class="exec-actions">
-              <button id="btn-run" class="btn-primary" type="button">Uruchom</button>
+              <button id="btn-run" class="btn-primary btn-with-icon" type="button">${ICON_PLAY}<span>Uruchom</span></button>
               <button id="btn-step" class="btn-outline" type="button">Krok</button>
               <button id="btn-pause" class="btn-outline" type="button" disabled>Pauza</button>
               <button id="btn-reset-sim" class="btn-outline" type="button">Reset</button>
@@ -199,13 +254,20 @@ export class DronGameApp {
                 <strong id="hud-battery-text">100%</strong>
               </div>
               <div class="telemetry-item" id="hud-cargo-item" style="display:none;">
-                <span class="telemetry-key">Ładunek</span>
+                <span class="telemetry-key" id="hud-cargo-label">Ładunek</span>
                 <strong id="hud-cargo-text">0/0</strong>
               </div>
             </div>
 
             <div class="camera-controls">
-              <span class="camera-hint">Obrót: przeciągnij 3D</span>
+              <label class="theme-picker-wrap" for="select-world-theme">
+                <span class="theme-picker-label">Temat</span>
+                <select id="select-world-theme" class="theme-select" aria-label="Wybierz temat 3D">
+                  ${WORLD_THEMES.map(
+                    (t) => `<option value="${t.id}">${t.label}</option>`
+                  ).join('')}
+                </select>
+              </label>
               <button id="btn-zoom-out" class="btn-cam-sq" type="button" title="Oddal kamerę" aria-label="Oddal kamerę">−</button>
               <button id="btn-zoom-in" class="btn-cam-sq" type="button" title="Przybliż kamerę" aria-label="Przybliż kamerę">+</button>
               <button id="btn-reset-camera" class="btn-subtle" type="button">Resetuj widok</button>
@@ -268,6 +330,8 @@ export class DronGameApp {
       this.langBtns.set(l.id, this.root.querySelector(`#lang-btn-${l.id}`)!);
     }
     this.soundBtnEl = this.root.querySelector('#btn-sound-toggle')!;
+    this.modeBtnEl = this.root.querySelector('#btn-ui-mode')!;
+    this.themeSelectEl = this.root.querySelector('#select-world-theme')!;
     this.userNameEl = this.root.querySelector('#user-display-name')!;
     this.userStarsEl = this.root.querySelector('#user-stars-total')!;
     this.infoBodyEl = this.root.querySelector('#info-body')!;
@@ -293,6 +357,7 @@ export class DronGameApp {
     this.hudBatteryTextEl = this.root.querySelector('#hud-battery-text')!;
     this.hudBatteryFillEl = this.root.querySelector('#hud-battery-fill')!;
     this.hudCargoItemEl = this.root.querySelector('#hud-cargo-item')!;
+    this.hudCargoLabelEl = this.root.querySelector('#hud-cargo-label')!;
     this.hudCargoTextEl = this.root.querySelector('#hud-cargo-text')!;
     this.outcomeDockEl = this.root.querySelector('#outcome-banner')!;
     this.campaignBackdropEl = this.root.querySelector('#campaign-backdrop')!;
@@ -313,6 +378,7 @@ export class DronGameApp {
       onSnapshot: (snap) => this.updateHud(snap),
       onPlaybackEnd: () => this.handlePlaybackComplete(),
     });
+    this.scene.setAppearance(this.worldTheme, this.uiMode);
 
     const editorHost = this.root.querySelector<HTMLElement>('#editor-host')!;
     this.editor = new CodeEditor(editorHost, {
@@ -344,6 +410,32 @@ export class DronGameApp {
     this.soundBtnEl.addEventListener('click', () => {
       soundEngine.toggle();
       this.syncSoundButton();
+    });
+
+    this.modeBtnEl.addEventListener('click', () => {
+      this.uiMode = this.uiMode === 'light' ? 'dark' : 'light';
+      try {
+        window.localStorage?.setItem(UI_MODE_PREF_KEY, this.uiMode);
+      } catch {
+        // ignore
+      }
+      this.applyAppearanceAttrs();
+      this.syncModeButton();
+      this.scene.setAppearance(this.worldTheme, this.uiMode);
+      soundEngine.playUiClick();
+    });
+
+    this.themeSelectEl.addEventListener('change', () => {
+      this.worldTheme = this.themeSelectEl.value as WorldThemeId;
+      try {
+        window.localStorage?.setItem(WORLD_THEME_PREF_KEY, this.worldTheme);
+      } catch {
+        // ignore
+      }
+      this.applyAppearanceAttrs();
+      this.syncThemeUI();
+      this.scene.setAppearance(this.worldTheme, this.uiMode);
+      soundEngine.playUiClick();
     });
 
     // Tabbed Brief / API / Hint panel
@@ -466,8 +558,20 @@ export class DronGameApp {
 
   private syncSoundButton(): void {
     const on = soundEngine.isEnabled();
-    this.soundBtnEl.textContent = on ? 'Dźwięk: Wł.' : 'Dźwięk: Wył.';
+    this.soundBtnEl.innerHTML = `${on ? ICON_SOUND_ON : ICON_SOUND_OFF}<span>${on ? 'Dźwięk' : 'Cisza'}</span>`;
     this.soundBtnEl.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  private syncModeButton(): void {
+    const isDark = this.uiMode === 'dark';
+    this.modeBtnEl.innerHTML = `${isDark ? ICON_SUN : ICON_MOON}<span>${isDark ? 'Jasny' : 'Ciemny'}</span>`;
+    this.modeBtnEl.setAttribute('aria-pressed', isDark ? 'true' : 'false');
+  }
+
+  private syncThemeUI(): void {
+    this.themeSelectEl.value = this.worldTheme;
+    const theme = getWorldTheme(this.worldTheme);
+    this.hudCargoLabelEl.textContent = theme.cargoLabel;
   }
 
   private getStarterSource(level: LevelDef, lang: LanguageId): string {
@@ -703,10 +807,6 @@ export class DronGameApp {
     this.root.querySelector('#topbar-level-name')!.textContent = level.title;
     this.briefChapterEl.textContent = `Rozdział ${level.chapter}: ${level.chapterTitle}`;
     this.briefDescEl.textContent = level.briefing;
-    this.briefTargetsEl.innerHTML = `
-      <span>★★ ≤ ${level.stars.maxSteps} kroków</span>
-      <span>★★★ ≤ ${level.stars.maxLines} ${this.currentLang === 'blocks' ? 'klocków' : 'linii'}</span>
-    `;
     this.hintTextEl.textContent = level.hint;
 
     this.syncLanguageUI();

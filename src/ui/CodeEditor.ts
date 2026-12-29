@@ -407,13 +407,42 @@ export class CodeEditor {
   setActiveLine(line: number | null): void {
     if (this.activeLine === line) return;
     this.activeLine = line;
-    this.render();
+    this.syncLineStates();
   }
 
   setErrorLine(line: number | null): void {
     if (this.errorLine === line) return;
     this.errorLine = line;
-    this.render();
+    this.syncLineStates();
+  }
+
+  private syncLineStates(): void {
+    const gutterRows = this.gutterEl.children;
+    const codeRows = this.highlightEl.children;
+    const count = Math.min(gutterRows.length, codeRows.length);
+
+    for (let i = 0; i < count; i++) {
+      const lineNum = i + 1;
+      const isActive = this.activeLine === lineNum;
+      const isErr = this.errorLine === lineNum;
+
+      const gRow = gutterRows[i] as HTMLElement;
+      const cRow = codeRows[i] as HTMLElement;
+      gRow.classList.toggle('is-active', isActive && !isErr);
+      gRow.classList.toggle('is-error', isErr);
+      cRow.classList.toggle('is-active', isActive && !isErr);
+      cRow.classList.toggle('is-error', isErr);
+
+      const arrow = gRow.querySelector('.gutter-arrow');
+      if (isActive && !isErr && !arrow) {
+        const span = document.createElement('span');
+        span.className = 'gutter-arrow';
+        span.textContent = '▸';
+        gRow.prepend(span);
+      } else if ((!isActive || isErr) && arrow) {
+        arrow.remove();
+      }
+    }
   }
 
   private render(): void {
@@ -429,7 +458,7 @@ export class CodeEditor {
       const isErr = this.errorLine === lineNum;
       const cls = isErr ? ' is-error' : isActive ? ' is-active' : '';
 
-      gutterHtml += `<div class="code-gutter-row${cls}">${isActive ? '<span class="gutter-arrow">▸</span>' : ''}${lineNum}</div>`;
+      gutterHtml += `<div class="code-gutter-row${cls}">${isActive && !isErr ? '<span class="gutter-arrow">▸</span>' : ''}${lineNum}</div>`;
       codeHtml += `<div class="code-line${cls}">${highlightLine(this.lang, lines[i] ?? '')}</div>`;
     }
 

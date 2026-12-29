@@ -4,11 +4,16 @@ Interaktywne laboratorium 3D w przeglądarce, w którym programujesz autonomiczn
 
 ## Najważniejsze funkcje
 
-- **Model 3D drona i dzienna komora testowa (Three.js + PBR)**:
-  - Szczegółowy proceduralny model 3D drona z kręcącymi się śmigłami, kamerą optyczną ze stożkiem światła, magnesem ładunkowym i realistycznym przechyłem podczas lotu i zakrętów.
-  - **Kamera 3D z ograniczonym obrotem wokół osi Y oraz automatycznym dopasowaniem skali** (cała plansza skaluje się proporcjonalnie do szerokości i wysokości okna, a pasek telemetrii i wyników nigdy nie zasłania sceny 3D).
-  - **Proceduralny dźwięk (Web Audio API)** — syntezowany na żywo szum śmigieł oraz dźwięki akcji (ładowanie, skaner, magnes, przełącznik, laser, wygrana) bez żadnych plików MP3, z przyciskiem `Dźwięk: Wł./Wył.` na górnym pasku.
-  - Animowane elementy areny: pulsujące bramki laserowe, otwierane bramy energetyczne z przewodami zasilającymi, stacje ładowania, lewitujące paczki i mgła wojny (Fog of War).
+- **4 tematy świata 3D + tryb Jasny / Ciemny ([themes.ts](src/scene3d/themes.ts), [DroneScene.ts](src/scene3d/DroneScene.ts))**:
+  - **Laboratorium** — komora testowa robotyki z rdzeniami energii i płytkami kalibracyjnymi.
+  - **Magazyn paczek** — hala logistyczna z falistą stalą, żółto-czarnymi pasami ostrzegawczymi, oklejonymi kartonami kurierskimi i żółtym dronem.
+  - **Misja ratunkowa** — strefa ewakuacji z biało-czerwonymi barierami, apteczkami 3D z czerwonym krzyżem, malowanym lądowiskiem `H` i białym dronem ratunkowym ze stroboskopem.
+  - **Eko-patrol** — teren leśny z kamienno-drewnianymi barierami, zbiornikami wodnymi i dronem patrolowym.
+  - Przełącznik trybu **Jasny / Ciemny** (matowy grafit bez neonowego „AI slopu”, `0/0/0` w `avoid-ai-design`).
+- **Zoptymalizowana grafika 3D i realistyczny dźwięk drona ([soundEngine.ts](src/audio/soundEngine.ts), [DroneModel.ts](src/scene3d/DroneModel.ts))**:
+  - Batching `THREE.InstancedMesh` dla podłogi i ścian (4 draw calle zamiast >150), dynamiczna mapa cieni `1024×1024`, limit DPR `1.5`, pełne zwalnianie zasobów GPU i pauza animacji w nieaktywnej karcie przeglądarki.
+  - Proceduralna synteza 4-wirnikowego drona w **Web Audio API** (uzbrajanie silników ESC, 4 lekko rozstrojone harmoniczne silników bezszczotkowych, szum strugi powietrza z modulacją śmigieł, asymetryczny dźwięk obrotu yaw, dźwięk magnesu, LiDAR-u, przekaźnika i alarm niskiej baterii LiPo) — nadal 0 plików MP3, jeden plik HTML.
+  - **Kamera 3D z ograniczonym obrotem wokół osi Y oraz automatycznym dopasowaniem skali** (niezasłonięty widok 3D, telemetria i wyniki poza płótnem 3D).
 - **Wybór języka programowania + tryb Bloczki (5 trybów w przeglądarce)**:
   - **Python** (`drone.move()`, `for i in range(...)`, `while`, `if/elif/else`, `def`, `print`)
   - **C** (`drone_move();`, `for (int i = 0; ...)`, `while`, `void/int`, `printf`)

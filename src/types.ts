@@ -1,5 +1,9 @@
 export type LanguageId = 'python' | 'c' | 'java' | 'javascript' | 'blocks';
 
+export type WorldThemeId = 'lab' | 'logistics' | 'rescue' | 'eco';
+
+export type UiMode = 'light' | 'dark';
+
 export type Direction = 0 | 1 | 2 | 3; // 0: North (-y), 1: East (+x), 2: South (+y), 3: West (-x)
 
 export type TileType =
