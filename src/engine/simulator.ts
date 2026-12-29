@@ -1,11 +1,15 @@
 import {
   Direction,
+  GhostStep,
   LaserDef,
   LaserState,
   LevelDef,
   PackageState,
+  PackageWeight,
+  SensorReadout,
   SimEvent,
   TileType,
+  WindZoneDef,
   WorldSnapshot,
 } from '../types';
 
@@ -41,6 +45,8 @@ export function charToTile(ch: string): TileType {
       return 'switch';
     case 'B':
       return 'gate';
+    case 'Z':
+      return 'scanzone';
     default:
       return 'floor';
   }
@@ -51,6 +57,30 @@ export function isLaserActiveAtTurn(laser: LaserDef, turn: number): boolean {
   return mod < laser.activeDuration;
 }
 
+/**
+ * Produces a deterministic Hardcore variant of a level (shifted laser phases / wind / timed gate shifts)
+ * so scripts must react to sensors instead of hardcoding fixed waits.
+ */
+export function buildLevelVariant(level: LevelDef, variant: number): LevelDef {
+  if (!variant || variant <= 0) return level;
+
+  const shiftedLasers = level.lasers?.map((l, idx) => ({
+    ...l,
+    phase: (l.phase + variant + idx) % l.period,
+  }));
+
+  const shiftedLinks = level.links?.map((lk) => ({
+    ...lk,
+    duration: lk.duration ? Math.max(4, lk.duration - (variant === 2 ? 1 : 0)) : undefined,
+  }));
+
+  return {
+    ...level,
+    lasers: shiftedLasers,
+    links: shiftedLinks,
+  };
+}
+
 export class DroneSimulator {
   readonly level: LevelDef;
   private tiles: TileType[][];
@@ -59,23 +89,36 @@ export class DroneSimulator {
   private droneDir: Direction;
   private battery: number;
   private maxBattery: number | null;
+  private energyUsed = 0;
   private carryingId: string | null = null;
   private turn = 0;
   private steps = 0;
   private packages: PackageState[];
   private laserDefs: LaserDef[];
+  private windDefs: WindZoneDef[];
+  private totalScanZones = 0;
+  private scannedZones = new Set<string>();
   private activatedSwitches = new Set<string>();
   private openGates = new Set<string>();
+  private gateTimers = new Map<string, number>();
+  private droppedOutsideDropzone = new Set<string>();
   private revealed = new Set<string>();
+  private rthTriggered = false;
   private events: SimEvent[] = [];
+  private ghostTrace: GhostStep[] = [];
   private terminated = false;
   private won = false;
   private failureReason: string | null = null;
+  private failureHint: string | undefined;
+  private failureConditionContext: string | undefined;
   private failureLine = 1;
-  private readonly maxActions = 400;
+  private limitHit = false;
+  private readonly maxActions: number;
+  private variableProvider: (() => Record<string, string>) | null = null;
 
-  constructor(level: LevelDef) {
+  constructor(level: LevelDef, maxActions = 400) {
     this.level = level;
+    this.maxActions = maxActions;
     this.tiles = level.grid.map((row) => Array.from(row).map(charToTile));
     this.droneX = level.start.x;
     this.droneY = level.start.y;
@@ -84,14 +127,41 @@ export class DroneSimulator {
     this.battery = level.maxBattery ?? 100;
     this.packages = (level.packages ?? []).map((p) => ({
       ...p,
+      weight: p.weight ?? 'standard',
       carried: false,
       delivered: false,
+      damaged: false,
     }));
     this.laserDefs = level.lasers ?? [];
+    this.windDefs = level.winds ?? [];
+
+    for (let y = 0; y < level.height; y++) {
+      for (let x = 0; x < level.width; x++) {
+        if (this.tiles[y][x] === 'scanzone') {
+          this.totalScanZones++;
+        }
+      }
+    }
 
     if (level.fogOfWar) {
       this.revealAround(this.droneX, this.droneY, 1);
     }
+
+    this.ghostTrace.push({
+      x: this.droneX,
+      y: this.droneY,
+      dir: this.droneDir,
+      turn: 0,
+      carrying: false,
+    });
+  }
+
+  setVariableProvider(fn: () => Record<string, string>): void {
+    this.variableProvider = fn;
+  }
+
+  private captureVariables(): Record<string, string> | undefined {
+    return this.variableProvider ? this.variableProvider() : undefined;
   }
 
   get isTerminated(): boolean {
@@ -106,16 +176,36 @@ export class DroneSimulator {
     return this.failureReason;
   }
 
+  get failHint(): string | undefined {
+    return this.failureHint;
+  }
+
+  get failConditionContext(): string | undefined {
+    return this.failureConditionContext;
+  }
+
   get failLine(): number {
     return this.failureLine;
+  }
+
+  get didHitLimit(): boolean {
+    return this.limitHit;
   }
 
   get stepsCount(): number {
     return this.steps;
   }
 
+  get totalEnergyUsed(): number {
+    return this.energyUsed;
+  }
+
   getEvents(): SimEvent[] {
     return this.events;
+  }
+
+  getGhostTrace(): GhostStep[] {
+    return this.ghostTrace;
   }
 
   private getLaserStates(): LaserState[] {
@@ -126,21 +216,52 @@ export class DroneSimulator {
     }));
   }
 
+  private getSensors(): SensorReadout {
+    return {
+      frontClear: this.frontClear(),
+      leftClear: this.leftClear(),
+      rightClear: this.rightClear(),
+      laserAhead: this.laserAhead(),
+      atGoal: this.atGoal(),
+      onPackage: this.onPackage(),
+      onDropzone: this.onDropzone(),
+      onCharger: this.onCharger(),
+      onSwitch: this.onSwitch(),
+      onScanZone: this.onScanZone(),
+      inWind: this.inWind(),
+      carrying: this.isCarrying(),
+      packageType: this.getPackageType(),
+      battery: this.battery,
+      gateTimer: this.getGateTimer(),
+    };
+  }
+
   getSnapshot(): WorldSnapshot {
+    const timersObj: Record<string, number> = {};
+    for (const [k, v] of this.gateTimers.entries()) {
+      timersObj[k] = v;
+    }
     return {
       droneX: this.droneX,
       droneY: this.droneY,
       droneDir: this.droneDir,
       battery: this.battery,
       maxBattery: this.maxBattery,
+      energyUsed: this.energyUsed,
       carryingId: this.carryingId,
       turn: this.turn,
       steps: this.steps,
       packages: this.packages.map((p) => ({ ...p })),
       lasers: this.getLaserStates(),
+      winds: this.windDefs.map((w) => ({ ...w })),
       activatedSwitches: Array.from(this.activatedSwitches),
       openGates: Array.from(this.openGates),
+      gateTimers: timersObj,
+      scannedZones: Array.from(this.scannedZones),
+      totalScanZones: this.totalScanZones,
       revealed: Array.from(this.revealed),
+      rthTriggered: this.rthTriggered,
+      sensors: this.getSensors(),
     };
   }
 
@@ -164,6 +285,28 @@ export class DroneSimulator {
     return this.laserDefs.find((l) => l.x === x && l.y === y);
   }
 
+  private getWindAt(x: number, y: number): WindZoneDef | undefined {
+    return this.windDefs.find((w) => w.x === x && w.y === y);
+  }
+
+  private getCarriedPackage(): PackageState | undefined {
+    if (!this.carryingId) return undefined;
+    return this.packages.find((p) => p.id === this.carryingId);
+  }
+
+  private findNearestCharger(): { x: number; y: number } | null {
+    let best: { x: number; y: number; dist: number } | null = null;
+    for (let y = 0; y < this.level.height; y++) {
+      for (let x = 0; x < this.level.width; x++) {
+        if (this.tiles[y][x] === 'charger') {
+          const dist = Math.abs(x - this.droneX) + Math.abs(y - this.droneY);
+          if (!best || dist < best.dist) best = { x, y, dist };
+        }
+      }
+    }
+    return best ? { x: best.x, y: best.y } : null;
+  }
+
   private revealAround(cx: number, cy: number, radius: number): void {
     for (let dy = -radius; dy <= radius; dy++) {
       for (let dx = -radius; dx <= radius; dx++) {
@@ -176,16 +319,33 @@ export class DroneSimulator {
     }
   }
 
+  private pushGhostPoint(): void {
+    this.ghostTrace.push({
+      x: this.droneX,
+      y: this.droneY,
+      dir: this.droneDir,
+      turn: this.turn,
+      carrying: this.carryingId !== null,
+    });
+  }
+
   private checkActionBudget(line: number): boolean {
     if (this.terminated) return false;
     if (this.steps >= this.maxActions) {
       this.terminated = true;
-      this.failureReason = `Przekroczono limit ${this.maxActions} akcji drona. Sprawdź warunki pętli!`;
+      this.limitHit = true;
+      this.failureReason = `Przekroczono limit ${this.maxActions} akcji drona.`;
+      this.failureHint =
+        'Sprawdź warunek pętli while (czy dron zawsze robi krok w stronę celu?), albo zwiększ limit w trybie Sandbox.';
+      this.failureConditionContext = `steps=${this.steps} (limit ${this.maxActions}), pos=(${this.droneX},${this.droneY})`;
       this.failureLine = line;
       this.events.push({
         type: 'incomplete',
         line,
+        turn: this.turn,
         message: this.failureReason,
+        hint: this.failureHint,
+        variables: this.captureVariables(),
         snapshot: this.getSnapshot(),
       });
       return false;
@@ -193,13 +353,83 @@ export class DroneSimulator {
     return true;
   }
 
+  /**
+   * Advances timed gate countdowns at the end of every action turn.
+   * If a timed gate closes while the drone is directly on it, triggers a crash.
+   */
+  private tickTimedGates(line: number): void {
+    if (this.gateTimers.size === 0 || this.terminated) return;
+    const expired: string[] = [];
+
+    for (const [key, remaining] of this.gateTimers.entries()) {
+      const next = remaining - 1;
+      if (next <= 0) {
+        expired.push(key);
+      } else {
+        this.gateTimers.set(key, next);
+      }
+    }
+
+    for (const key of expired) {
+      this.gateTimers.delete(key);
+      this.openGates.delete(key);
+      const [gx, gy] = key.split(',').map(Number);
+
+      // Reset switch linked to this gate so it can be re-activated
+      for (const lk of this.level.links ?? []) {
+        if (posKey(lk.gatePos.x, lk.gatePos.y) === key) {
+          this.activatedSwitches.delete(posKey(lk.switchPos.x, lk.switchPos.y));
+        }
+      }
+
+      if (this.droneX === gx && this.droneY === gy) {
+        this.terminated = true;
+        this.failureReason = 'Brama czasowa zamknęła się na dronie!';
+        this.failureHint =
+          'Sprawdź drone.gate_timer() lub skróć drogę od przełącznika S do bramy B.';
+        this.failureConditionContext = `gate=(${gx},${gy}), timer=0`;
+        this.failureLine = line;
+        this.events.push({
+          type: 'crash',
+          line,
+          turn: this.turn,
+          fromX: this.droneX,
+          fromY: this.droneY,
+          toX: gx,
+          toY: gy,
+          message: this.failureReason,
+          hint: this.failureHint,
+          variables: this.captureVariables(),
+          snapshot: this.getSnapshot(),
+        });
+        return;
+      }
+
+      this.events.push({
+        type: 'gate_close',
+        line,
+        turn: this.turn,
+        gatePos: { x: gx, y: gy },
+        message: `Brama czasowa (${gx}, ${gy}) zamknęła się.`,
+        variables: this.captureVariables(),
+        snapshot: this.getSnapshot(),
+      });
+    }
+  }
+
   private checkGoalState(): boolean {
     const onGoal = this.getTile(this.droneX, this.droneY) === 'goal';
     if (!onGoal) return false;
-    const needPackages =
-      this.level.requireAllPackages ?? this.packages.length > 0;
+
+    if (this.totalScanZones > 0 && this.scannedZones.size < this.totalScanZones) {
+      return false;
+    }
+
+    const needPackages = this.level.requireAllPackages ?? this.packages.length > 0;
     if (needPackages) {
-      return this.packages.every((p) => p.delivered) && this.carryingId === null;
+      return (
+        this.packages.every((p) => p.delivered && !p.damaged) && this.carryingId === null
+      );
     }
     return true;
   }
@@ -211,7 +441,9 @@ export class DroneSimulator {
       this.events.push({
         type: 'victory',
         line,
-        message: 'Misja zakończona sukcesem! Dron osiągnął cel.',
+        turn: this.turn,
+        message: 'Misja zakończona sukcesem! Wszystkie cele zostały spełnione.',
+        variables: this.captureVariables(),
         snapshot: this.getSnapshot(),
       });
     }
@@ -222,15 +454,20 @@ export class DroneSimulator {
     if (laserHere && isLaserActiveAtTurn(laserHere, this.turn)) {
       this.terminated = true;
       this.failureReason = 'Dron pozostał w aktywnej wiązce lasera!';
+      this.failureHint = 'Przeleć przez pole lasera bez zatrzymywania się w nim (nie wywołuj wait/turn na polu lasera).';
+      this.failureConditionContext = `laser=${laserHere.id} aktywny w turze ${this.turn}`;
       this.failureLine = line;
       this.events.push({
         type: 'laser_hit',
         line,
+        turn: this.turn,
         fromX: this.droneX,
         fromY: this.droneY,
         toX: this.droneX,
         toY: this.droneY,
         message: this.failureReason,
+        hint: this.failureHint,
+        variables: this.captureVariables(),
         snapshot: this.getSnapshot(),
       });
       return true;
@@ -238,10 +475,24 @@ export class DroneSimulator {
     return false;
   }
 
-  // --- SENSORS (do not advance turn) ---
+  private computeMoveEnergyCost(fromX: number, fromY: number, toX: number, toY: number): number {
+    let cost = 1;
+    const carried = this.getCarriedPackage();
+    if (carried?.weight === 'heavy') {
+      cost += 1; // Heavy package doubles flight battery cost
+    }
+    const windFrom = this.getWindAt(fromX, fromY);
+    const windTo = this.getWindAt(toX, toY);
+    if (windFrom?.mode === 'drain' || windTo?.mode === 'drain') {
+      cost += 1; // Headwind / turbulence drain zone adds +1 battery cost
+    }
+    return cost;
+  }
+
+  // --- SENSORS (0 turns, 0 battery — completely free reads!) ---
 
   private tileInRelativeDir(offset: number): { x: number; y: number } {
-    const dir = (((this.droneDir + offset) % 4) + 4) % 4 as Direction;
+    const dir = ((((this.droneDir + offset) % 4) + 4) % 4) as Direction;
     const delta = DIR_DELTAS[dir];
     return { x: this.droneX + delta.dx, y: this.droneY + delta.dy };
   }
@@ -273,7 +524,7 @@ export class DroneSimulator {
 
   onPackage(): boolean {
     return this.packages.some(
-      (p) => !p.carried && !p.delivered && p.x === this.droneX && p.y === this.droneY
+      (p) => !p.carried && !p.delivered && !p.damaged && p.x === this.droneX && p.y === this.droneY
     );
   }
 
@@ -289,12 +540,39 @@ export class DroneSimulator {
     return this.getTile(this.droneX, this.droneY) === 'switch';
   }
 
+  onScanZone(): boolean {
+    const key = posKey(this.droneX, this.droneY);
+    return this.getTile(this.droneX, this.droneY) === 'scanzone' && !this.scannedZones.has(key);
+  }
+
+  inWind(): boolean {
+    return this.getWindAt(this.droneX, this.droneY) !== undefined;
+  }
+
   isCarrying(): boolean {
     return this.carryingId !== null;
   }
 
+  getPackageType(): PackageWeight | 'none' {
+    const carried = this.getCarriedPackage();
+    if (carried) return carried.weight;
+    const onTile = this.packages.find(
+      (p) => !p.carried && !p.delivered && !p.damaged && p.x === this.droneX && p.y === this.droneY
+    );
+    return onTile ? onTile.weight : 'none';
+  }
+
   getBattery(): number {
     return this.battery;
+  }
+
+  getGateTimer(): number {
+    // Returns minimum remaining turns among open timed gates (or 0 if none)
+    let minVal = 0;
+    for (const v of this.gateTimers.values()) {
+      if (minVal === 0 || v < minVal) minVal = v;
+    }
+    return minVal;
   }
 
   getX(): number {
@@ -309,46 +587,77 @@ export class DroneSimulator {
     return DIR_NAMES[this.droneDir];
   }
 
-  // --- ACTIONS (advance turn & emit animated events) ---
+  // --- ACTIONS (each advances turn by 1 and emits animated SimEvent) ---
 
   move(line: number): void {
     if (!this.checkActionBudget(line)) return;
 
-    if (this.maxBattery !== null && this.battery <= 0) {
+    const fromX = this.droneX;
+    const fromY = this.droneY;
+    const { x: toX, y: toY } = this.tileInRelativeDir(0);
+    const moveCost = this.computeMoveEnergyCost(fromX, fromY, toX, toY);
+
+    if (this.maxBattery !== null && this.battery < moveCost) {
       this.terminated = true;
-      this.failureReason = 'Rozładowana bateria! Użyj stacji ładowania (charge).';
+      this.rthTriggered = true;
+      const charger = this.findNearestCharger();
+      this.failureReason =
+        this.battery === 0
+          ? 'Bateria 0% — uruchomiono lądowanie awaryjne (RTH).'
+          : `Za mało baterii (${this.battery}) na ten ruch (koszt: ${moveCost}) — lądowanie awaryjne (RTH).`;
+      this.failureHint = charger
+        ? `Użyj drone.charge() na stacji ładowania C w punkcie (${charger.x}, ${charger.y}). Pamiętaj: ciężka paczka lub prąd powietrza zwiększa koszt lotu!`
+        : 'Zoptymalizuj trasę, aby zużyć mniej baterii.';
+      this.failureConditionContext = `battery=${this.battery}/${this.maxBattery}, moveCost=${moveCost}`;
       this.failureLine = line;
       this.events.push({
         type: 'battery_empty',
         line,
+        turn: this.turn,
+        fromX,
+        fromY,
+        toX: fromX,
+        toY: fromY,
         message: this.failureReason,
+        hint: this.failureHint,
+        variables: this.captureVariables(),
         snapshot: this.getSnapshot(),
       });
       return;
     }
 
-    const fromX = this.droneX;
-    const fromY = this.droneY;
-    const { x: toX, y: toY } = this.tileInRelativeDir(0);
-
     if (this.isBlocked(toX, toY)) {
       this.terminated = true;
       const tile = this.getTile(toX, toY);
-      this.failureReason =
-        tile === 'gate'
-          ? 'Kolizja z zamkniętą bramą energetyczną! Najpierw aktywuj przełącznik.'
-          : tile === 'void'
-          ? 'Dron wyleciał poza granicę sektora!'
-          : 'Kolizja ze ścianą!';
+      const carried = this.getCarriedPackage();
+      if (carried?.weight === 'fragile') {
+        carried.damaged = true;
+        this.failureReason = 'Kolizja zniszczyła delikatny ładunek (fragile)!';
+        this.failureHint = 'Sprawdź front_clear() przed ruchem — delikatna paczka rozbija się przy każdym uderzeniu.';
+      } else if (tile === 'gate') {
+        this.failureReason = 'Kolizja z zamkniętą bramą energetyczną!';
+        this.failureHint = 'Najpierw podleć do przełącznika S i wywołaj activate(), aby otworzyć bramę B.';
+      } else if (tile === 'void') {
+        this.failureReason = 'Dron wyleciał poza granicę sektora!';
+        this.failureHint = 'Sprawdź czujnik front_clear() zanim ruszysz dalej.';
+      } else {
+        this.failureReason = `Kolizja ze ścianą na polu (${toX}, ${toY})!`;
+        this.failureHint = 'Użyj front_clear(), turn_left() lub turn_right(), aby ominąć przeszkodę.';
+      }
+      this.failureConditionContext = `front_clear()=false, cel=(${toX},${toY}), tile=${tile}`;
       this.failureLine = line;
       this.events.push({
-        type: 'crash',
+        type: carried?.weight === 'fragile' ? 'cargo_damaged' : 'crash',
         line,
+        turn: this.turn,
         fromX,
         fromY,
         toX,
         toY,
+        packageId: carried?.id,
         message: this.failureReason,
+        hint: this.failureHint,
+        variables: this.captureVariables(),
         snapshot: this.getSnapshot(),
       });
       return;
@@ -357,16 +666,21 @@ export class DroneSimulator {
     const laserTarget = this.getLaserAt(toX, toY);
     if (laserTarget && isLaserActiveAtTurn(laserTarget, this.turn)) {
       this.terminated = true;
-      this.failureReason = 'Dron wleciał w aktywną wiązkę lasera! Użyj laser_ahead() i wait().';
+      this.failureReason = `Dron wleciał w aktywną wiązkę lasera ${laserTarget.id}!`;
+      this.failureHint = 'Przed każdym ruchem sprawdzaj warunek: if laser_ahead() -> wait(), inaczej -> move().';
+      this.failureConditionContext = `laser_ahead()=true w turze ${this.turn} (cykl ${laserTarget.period})`;
       this.failureLine = line;
       this.events.push({
         type: 'laser_hit',
         line,
+        turn: this.turn,
         fromX,
         fromY,
         toX,
         toY,
         message: this.failureReason,
+        hint: this.failureHint,
+        variables: this.captureVariables(),
         snapshot: this.getSnapshot(),
       });
       return;
@@ -374,15 +688,14 @@ export class DroneSimulator {
 
     this.droneX = toX;
     this.droneY = toY;
-    if (this.carryingId) {
-      const pkg = this.packages.find((p) => p.id === this.carryingId);
-      if (pkg) {
-        pkg.x = toX;
-        pkg.y = toY;
-      }
+    const carried = this.getCarriedPackage();
+    if (carried) {
+      carried.x = toX;
+      carried.y = toY;
     }
+    this.energyUsed += moveCost;
     if (this.maxBattery !== null) {
-      this.battery = Math.max(0, this.battery - 1);
+      this.battery = Math.max(0, this.battery - moveCost);
     }
     this.steps++;
     this.turn++;
@@ -391,18 +704,78 @@ export class DroneSimulator {
       this.revealAround(this.droneX, this.droneY, 1);
     }
 
+    this.pushGhostPoint();
     this.events.push({
       type: 'move',
       line,
+      turn: this.turn,
       fromX,
       fromY,
       toX,
       toY,
       fromDir: this.droneDir,
       toDir: this.droneDir,
+      variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
     });
 
+    // Apply 'push' wind gust if drone landed on a wind-push tile
+    const windHere = this.getWindAt(this.droneX, this.droneY);
+    if (windHere && windHere.mode === 'push' && !this.terminated) {
+      const wd = DIR_DELTAS[windHere.dir];
+      const pushX = this.droneX + wd.dx;
+      const pushY = this.droneY + wd.dy;
+      if (!this.isBlocked(pushX, pushY)) {
+        const prevX = this.droneX;
+        const prevY = this.droneY;
+        const laserPush = this.getLaserAt(pushX, pushY);
+        if (laserPush && isLaserActiveAtTurn(laserPush, this.turn)) {
+          this.terminated = true;
+          this.failureReason = `Prąd powietrza zepchnął drona w aktywny laser ${laserPush.id}!`;
+          this.failureHint = 'Poczekaj przed polem wiatru, aż laser po stronie nawiewu zgaśnie.';
+          this.failureConditionContext = `wind_push=(${pushX},${pushY}), laser=${laserPush.id}`;
+          this.failureLine = line;
+          this.events.push({
+            type: 'laser_hit',
+            line,
+            turn: this.turn,
+            fromX: prevX,
+            fromY: prevY,
+            toX: pushX,
+            toY: pushY,
+            message: this.failureReason,
+            hint: this.failureHint,
+            variables: this.captureVariables(),
+            snapshot: this.getSnapshot(),
+          });
+          return;
+        }
+        this.droneX = pushX;
+        this.droneY = pushY;
+        if (carried) {
+          carried.x = pushX;
+          carried.y = pushY;
+        }
+        if (this.level.fogOfWar) {
+          this.revealAround(this.droneX, this.droneY, 1);
+        }
+        this.pushGhostPoint();
+        this.events.push({
+          type: 'wind_push',
+          line,
+          turn: this.turn,
+          fromX: prevX,
+          fromY: prevY,
+          toX: pushX,
+          toY: pushY,
+          message: `Prąd powietrza zepchnął drona na (${pushX}, ${pushY}).`,
+          variables: this.captureVariables(),
+          snapshot: this.getSnapshot(),
+        });
+      }
+    }
+
+    this.tickTimedGates(line);
     this.maybeCompleteVictory(line);
   }
 
@@ -411,22 +784,26 @@ export class DroneSimulator {
     if (this.checkStandingLaserHazard(line)) return;
 
     const fromDir = this.droneDir;
-    const toDir = (((this.droneDir + 3) % 4) as Direction);
+    const toDir = ((this.droneDir + 3) % 4) as Direction;
     this.droneDir = toDir;
     this.steps++;
     this.turn++;
+    this.pushGhostPoint();
 
     this.events.push({
       type: 'turn',
       line,
+      turn: this.turn,
       fromDir,
       toDir,
       fromX: this.droneX,
       fromY: this.droneY,
       toX: this.droneX,
       toY: this.droneY,
+      variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
     });
+    this.tickTimedGates(line);
   }
 
   turnRight(line: number): void {
@@ -434,22 +811,26 @@ export class DroneSimulator {
     if (this.checkStandingLaserHazard(line)) return;
 
     const fromDir = this.droneDir;
-    const toDir = (((this.droneDir + 1) % 4) as Direction);
+    const toDir = ((this.droneDir + 1) % 4) as Direction;
     this.droneDir = toDir;
     this.steps++;
     this.turn++;
+    this.pushGhostPoint();
 
     this.events.push({
       type: 'turn',
       line,
+      turn: this.turn,
       fromDir,
       toDir,
       fromX: this.droneX,
       fromY: this.droneY,
       toX: this.droneX,
       toY: this.droneY,
+      variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
     });
+    this.tickTimedGates(line);
   }
 
   pickup(line: number): void {
@@ -457,30 +838,42 @@ export class DroneSimulator {
     if (this.checkStandingLaserHazard(line)) return;
 
     if (this.carryingId) {
-      this.log(line, 'Uwaga: dron już przenosi ładunek.');
+      this.log(line, 'Uwaga: dron już przenosi ładunek — najpierw go odłóż (drop).');
       return;
     }
 
     const pkg = this.packages.find(
-      (p) => !p.carried && !p.delivered && p.x === this.droneX && p.y === this.droneY
+      (p) => !p.carried && !p.delivered && !p.damaged && p.x === this.droneX && p.y === this.droneY
     );
     if (!pkg) {
-      this.log(line, 'Uwaga: brak paczki na tym polu.');
+      this.log(line, `Uwaga: brak paczki na polu (${this.droneX}, ${this.droneY}).`);
       return;
     }
 
     pkg.carried = true;
     this.carryingId = pkg.id;
+    this.droppedOutsideDropzone.delete(pkg.id);
     this.steps++;
     this.turn++;
+    this.pushGhostPoint();
+
+    const typeLabel =
+      pkg.weight === 'heavy'
+        ? ' [ciężki: 2× energia]'
+        : pkg.weight === 'fragile'
+        ? ' [delikatny: ostrożnie!]'
+        : '';
 
     this.events.push({
       type: 'pickup',
       line,
+      turn: this.turn,
       packageId: pkg.id,
-      message: `Podniesiono ładunek #${pkg.id}.`,
+      message: `Podniesiono ładunek #${pkg.id}${typeLabel}.`,
+      variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
     });
+    this.tickTimedGates(line);
   }
 
   drop(line: number): void {
@@ -494,31 +887,67 @@ export class DroneSimulator {
 
     const pkg = this.packages.find((p) => p.id === this.carryingId);
     this.carryingId = null;
+
     if (pkg) {
       pkg.carried = false;
       pkg.x = this.droneX;
       pkg.y = this.droneY;
       const alreadyOccupied = this.packages.some(
-        (other) => other.id !== pkg.id && other.delivered && other.x === this.droneX && other.y === this.droneY
+        (other) =>
+          other.id !== pkg.id &&
+          other.delivered &&
+          other.x === this.droneX &&
+          other.y === this.droneY
       );
-      if (this.getTile(this.droneX, this.droneY) === 'dropzone' && !alreadyOccupied) {
+      const validDropzone = this.getTile(this.droneX, this.droneY) === 'dropzone' && !alreadyOccupied;
+
+      if (validDropzone) {
         pkg.delivered = true;
+        this.droppedOutsideDropzone.delete(pkg.id);
+      } else if (pkg.weight === 'fragile') {
+        pkg.damaged = true;
+        this.steps++;
+        this.turn++;
+        this.terminated = true;
+        this.failureReason = `Delikatny ładunek #${pkg.id} został uszkodzony — zrzucono poza strefą D!`;
+        this.failureHint = 'Sprawdź on_dropzone() przed wywołaniem drop(). Delikatne ładunki wymagają miękkiej strefy D.';
+        this.failureConditionContext = `on_dropzone()=false na (${this.droneX},${this.droneY})`;
+        this.failureLine = line;
+        this.events.push({
+          type: 'cargo_damaged',
+          line,
+          turn: this.turn,
+          packageId: pkg.id,
+          message: this.failureReason,
+          hint: this.failureHint,
+          variables: this.captureVariables(),
+          snapshot: this.getSnapshot(),
+        });
+        return;
+      } else {
+        this.droppedOutsideDropzone.add(pkg.id);
       }
     }
 
     this.steps++;
     this.turn++;
+    this.pushGhostPoint();
+
+    const msg = pkg?.delivered
+      ? `Dostarczono ładunek #${pkg.id} poprawnie na strefę zrzutu D!`
+      : `Uwaga: odłożono ładunek #${pkg?.id ?? ''} POZA strefą zrzutu D (${this.droneX}, ${this.droneY}) — nie zaliczono dostawy!`;
 
     this.events.push({
       type: 'drop',
       line,
+      turn: this.turn,
       packageId: pkg?.id,
-      message: pkg?.delivered
-        ? `Dostarczono ładunek #${pkg.id} do strefy zrzutu!`
-        : `Odłożono ładunek #${pkg?.id ?? ''}.`,
+      message: msg,
+      variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
     });
 
+    this.tickTimedGates(line);
     this.maybeCompleteVictory(line);
   }
 
@@ -528,30 +957,45 @@ export class DroneSimulator {
 
     const key = posKey(this.droneX, this.droneY);
     if (this.getTile(this.droneX, this.droneY) !== 'switch') {
-      this.log(line, 'Uwaga: na tym polu nie ma przełącznika.');
+      this.log(line, `Uwaga: na polu (${this.droneX}, ${this.droneY}) nie ma przełącznika S.`);
       return;
     }
 
     this.activatedSwitches.add(key);
     let openedGate: { x: number; y: number } | undefined;
+    let timedDuration: number | undefined;
     for (const link of this.level.links ?? []) {
       if (link.switchPos.x === this.droneX && link.switchPos.y === this.droneY) {
-        this.openGates.add(posKey(link.gatePos.x, link.gatePos.y));
+        const gKey = posKey(link.gatePos.x, link.gatePos.y);
+        this.openGates.add(gKey);
         openedGate = link.gatePos;
+        if (link.duration && link.duration > 0) {
+          this.gateTimers.set(gKey, link.duration + 1); // +1 so current turn tick leaves `duration` full turns
+          timedDuration = link.duration;
+        }
       }
     }
 
     this.steps++;
     this.turn++;
 
+    const message = openedGate
+      ? timedDuration
+        ? `Przełącznik aktywowany — brama czasowa otwarta na ${timedDuration} tur!`
+        : 'Przełącznik aktywowany — brama energetyczna otwarta!'
+      : 'Przełącznik aktywowany.';
+
     this.events.push({
       type: 'activate',
       line,
+      turn: this.turn,
       switchPos: { x: this.droneX, y: this.droneY },
       gatePos: openedGate,
-      message: openedGate ? 'Przełącznik aktywowany — brama energetyczna otwarta!' : 'Przełącznik aktywowany.',
+      message,
+      variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
     });
+    this.tickTimedGates(line);
   }
 
   charge(line: number): void {
@@ -559,7 +1003,7 @@ export class DroneSimulator {
     if (this.checkStandingLaserHazard(line)) return;
 
     if (this.getTile(this.droneX, this.droneY) !== 'charger') {
-      this.log(line, 'Uwaga: brak stacji ładowania na tym polu.');
+      this.log(line, 'Uwaga: brak stacji ładowania C na tym polu.');
       return;
     }
 
@@ -570,9 +1014,12 @@ export class DroneSimulator {
     this.events.push({
       type: 'charge',
       line,
+      turn: this.turn,
       message: `Bateria naładowana do ${this.battery}/${this.maxBattery ?? 100}.`,
+      variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
     });
+    this.tickTimedGates(line);
   }
 
   wait(line: number): void {
@@ -581,13 +1028,17 @@ export class DroneSimulator {
 
     this.steps++;
     this.turn++;
+    this.pushGhostPoint();
 
     this.events.push({
       type: 'wait',
       line,
+      turn: this.turn,
       message: `Zawis 1 tury (tura #${this.turn}).`,
+      variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
     });
+    this.tickTimedGates(line);
   }
 
   scan(line: number): string {
@@ -598,10 +1049,23 @@ export class DroneSimulator {
       this.revealAround(this.droneX, this.droneY, 2);
     }
 
+    let scannedMsg = '';
+    const hereKey = posKey(this.droneX, this.droneY);
+    if (this.getTile(this.droneX, this.droneY) === 'scanzone' && !this.scannedZones.has(hereKey)) {
+      this.scannedZones.add(hereKey);
+      scannedMsg = ` Zeskanowano strefę zwiadu (${this.scannedZones.size}/${this.totalScanZones})!`;
+    }
+
     const { x, y } = this.tileInRelativeDir(0);
+    const aheadKey = posKey(x, y);
+    if (this.getTile(x, y) === 'scanzone' && !this.scannedZones.has(aheadKey) && !scannedMsg) {
+      this.scannedZones.add(aheadKey);
+      scannedMsg = ` Zeskanowano strefę zwiadu przed dronem (${this.scannedZones.size}/${this.totalScanZones})!`;
+    }
+
     const tile = this.getTile(x, y);
     const laser = this.getLaserAt(x, y);
-    const hasPkg = this.packages.some((p) => !p.carried && !p.delivered && p.x === x && p.y === y);
+    const hasPkg = this.packages.some((p) => !p.carried && !p.delivered && !p.damaged && p.x === x && p.y === y);
 
     let result: string = tile;
     if (laser && isLaserActiveAtTurn(laser, this.turn)) result = 'laser';
@@ -613,10 +1077,14 @@ export class DroneSimulator {
     this.events.push({
       type: 'scan',
       line,
-      message: `Skaner przed dronem: ${result}`,
+      turn: this.turn,
+      message: `Skaner: ${result}.${scannedMsg}`,
+      variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
     });
 
+    this.tickTimedGates(line);
+    this.maybeCompleteVictory(line);
     return result;
   }
 
@@ -624,7 +1092,9 @@ export class DroneSimulator {
     this.events.push({
       type: 'log',
       line,
+      turn: this.turn,
       message,
+      variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
     });
   }
@@ -636,21 +1106,38 @@ export class DroneSimulator {
       return;
     }
 
-    const undelivered = this.packages.filter((p) => !p.delivered).length;
+    const undelivered = this.packages.filter((p) => !p.delivered);
+    const misplaced = undelivered.filter((p) => !p.carried && this.droppedOutsideDropzone.has(p.id));
+    const unscanned = this.totalScanZones - this.scannedZones.size;
     const onGoal = this.getTile(this.droneX, this.droneY) === 'goal';
-    if (onGoal && undelivered > 0) {
-      this.failureReason = `Dron dotarł na lądowisko, ale pozostało ${undelivered} niedostarczonych paczek!`;
+
+    if (onGoal && unscanned > 0) {
+      this.failureReason = `Dron dotarł na lądowisko, ale pozostało ${unscanned} niezeskanowanych stref zwiadu (Z)!`;
+      this.failureHint = 'Wywołaj drone.scan() na każdym oznaczonym polu Z przed lądowaniem na G.';
     } else if (onGoal && this.carryingId) {
-      this.failureReason = 'Odłóż paczkę w strefie zrzutu przed zakończeniem misji!';
+      this.failureReason = `Dron nadal niesie ładunek #${this.carryingId} — odłóż go na strefie zrzutu D przed lądowaniem!`;
+      this.failureHint = 'Podleć na pole D i wywołaj drop(), a dopiero potem leć na G.';
+    } else if (onGoal && misplaced.length > 0) {
+      this.failureReason = `Paczka #${misplaced[0].id} została odłożona POZA strefą zrzutu D (na polu ${misplaced[0].x}, ${misplaced[0].y})!`;
+      this.failureHint = 'Sprawdź on_dropzone() zanim wywołasz drop(), aby paczka trafiła dokładnie na strefę D.';
+    } else if (onGoal && undelivered.length > 0) {
+      this.failureReason = `Dron dotarł na lądowisko, ale pozostało ${undelivered.length} niedostarczonych paczek!`;
+      this.failureHint = 'Podnieś wszystkie paczki (pickup) i dostarcz je na strefy D (drop) zanim wylądujesz na G.';
     } else {
-      this.failureReason = 'Program zakończył działanie przed dotarciem na lądowisko (cel).';
+      this.failureReason = `Program zakończył działanie na polu (${this.droneX}, ${this.droneY}) przed dotarciem na lądowisko G.`;
+      this.failureHint = 'Dodaj kolejne instrukcje ruchu lub użyj pętli while (!at_goal).';
     }
+
+    this.failureConditionContext = `pos=(${this.droneX},${this.droneY}), at_goal=${onGoal}, paczki=${this.packages.length - undelivered.length}/${this.packages.length}`;
     this.failureLine = lastLine;
     this.terminated = true;
     this.events.push({
       type: 'incomplete',
       line: lastLine,
+      turn: this.turn,
       message: this.failureReason,
+      hint: this.failureHint,
+      variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
     });
   }

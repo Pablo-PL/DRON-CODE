@@ -4,6 +4,8 @@ export type WorldThemeId = 'lab' | 'logistics' | 'rescue' | 'eco';
 
 export type UiMode = 'light' | 'dark';
 
+export type CameraMode = 'orbit' | 'topdown' | 'follow' | 'fpv';
+
 export type Direction = 0 | 1 | 2 | 3; // 0: North (-y), 1: East (+x), 2: South (+y), 3: West (-x)
 
 export type TileType =
@@ -13,11 +15,23 @@ export type TileType =
   | 'dropzone'
   | 'charger'
   | 'switch'
-  | 'gate';
+  | 'gate'
+  | 'scanzone';
+
+export type PackageWeight = 'standard' | 'heavy' | 'fragile';
+
+export type WindMode = 'push' | 'drain';
 
 export interface GridPos {
   x: number;
   y: number;
+}
+
+export interface WindZoneDef {
+  x: number;
+  y: number;
+  dir: Direction;
+  mode: WindMode;
 }
 
 export interface LaserDef {
@@ -38,11 +52,14 @@ export interface PackageDef {
   x: number;
   y: number;
   color: 'amber' | 'cyan';
+  weight?: PackageWeight;
 }
 
 export interface SwitchGateLink {
   switchPos: GridPos;
   gatePos: GridPos;
+  /** If set, activating the switch opens the gate for N turns before it closes again. */
+  duration?: number;
 }
 
 export interface LevelDef {
@@ -57,16 +74,19 @@ export interface LevelDef {
   width: number;
   height: number;
   start: { x: number; y: number; dir: Direction };
-  /** ASCII layout: '.' floor, '#' wall, 'G' goal, 'D' dropzone, 'C' charger, 'S' switch, 'B' barrier gate */
+  /** ASCII layout: '.' floor, '#' wall, 'G' goal, 'D' dropzone, 'C' charger, 'S' switch, 'B' barrier gate, 'Z' scan zone */
   grid: string[];
   packages?: PackageDef[];
   lasers?: LaserDef[];
   links?: SwitchGateLink[];
+  winds?: WindZoneDef[];
   /** Max battery capacity; null/undefined means unlimited battery. */
   maxBattery?: number;
   fogOfWar?: boolean;
   /** Require all packages delivered to dropzones before goal completes. */
   requireAllPackages?: boolean;
+  /** True for user-created custom / sandbox missions. */
+  isCustom?: boolean;
   stars: {
     maxSteps: number;
     maxLines: number;
@@ -79,8 +99,10 @@ export interface PackageState {
   x: number;
   y: number;
   color: 'amber' | 'cyan';
+  weight: PackageWeight;
   carried: boolean;
   delivered: boolean;
+  damaged: boolean;
 }
 
 export interface LaserState {
@@ -95,20 +117,46 @@ export interface LaserState {
   phase: number;
 }
 
+export interface SensorReadout {
+  frontClear: boolean;
+  leftClear: boolean;
+  rightClear: boolean;
+  laserAhead: boolean;
+  atGoal: boolean;
+  onPackage: boolean;
+  onDropzone: boolean;
+  onCharger: boolean;
+  onSwitch: boolean;
+  onScanZone: boolean;
+  inWind: boolean;
+  carrying: boolean;
+  packageType: PackageWeight | 'none';
+  battery: number;
+  gateTimer: number;
+}
+
 export interface WorldSnapshot {
   droneX: number;
   droneY: number;
   droneDir: Direction;
   battery: number;
   maxBattery: number | null;
+  energyUsed: number;
   carryingId: string | null;
   turn: number;
   steps: number;
   packages: PackageState[];
   lasers: LaserState[];
+  winds: WindZoneDef[];
   activatedSwitches: string[]; // "x,y"
   openGates: string[]; // "x,y"
+  /** Remaining open turns for timed gates: key "x,y" -> turns left */
+  gateTimers: Record<string, number>;
+  scannedZones: string[]; // "x,y"
+  totalScanZones: number;
   revealed: string[]; // "x,y" (used when fogOfWar is true)
+  rthTriggered: boolean;
+  sensors: SensorReadout;
 }
 
 export type SimEventType =
@@ -120,8 +168,11 @@ export type SimEventType =
   | 'charge'
   | 'wait'
   | 'scan'
+  | 'wind_push'
+  | 'gate_close'
   | 'log'
   | 'crash'
+  | 'cargo_damaged'
   | 'laser_hit'
   | 'battery_empty'
   | 'victory'
@@ -130,7 +181,9 @@ export type SimEventType =
 export interface SimEvent {
   type: SimEventType;
   line: number;
+  turn: number;
   message?: string;
+  hint?: string;
   fromX?: number;
   fromY?: number;
   fromDir?: Direction;
@@ -140,7 +193,33 @@ export interface SimEvent {
   packageId?: string;
   switchPos?: GridPos;
   gatePos?: GridPos;
+  /** Snapshot of local VM variables at the moment this event fired */
+  variables?: Record<string, string>;
   snapshot: WorldSnapshot;
+}
+
+export interface GhostStep {
+  x: number;
+  y: number;
+  dir: Direction;
+  turn: number;
+  carrying: boolean;
+}
+
+export interface ExecutionOptions {
+  maxOps?: number;
+  maxActions?: number;
+  maxCallDepth?: number;
+  /** Hardcore deterministic variant index (0 = standard, 1..2 = phase/timing variants). */
+  variant?: number;
+}
+
+export interface HardcoreVariantSummary {
+  variant: number;
+  success: boolean;
+  stepsUsed: number;
+  energyUsed: number;
+  reason?: string;
 }
 
 export interface RunResult {
@@ -150,9 +229,15 @@ export interface RunResult {
   starsEarned: 0 | 1 | 2 | 3;
   stepsUsed: number;
   codeLines: number;
+  energyUsed: number;
+  limitExceeded?: boolean;
+  ghostTrace: GhostStep[];
+  hardcoreSummary?: HardcoreVariantSummary[];
   error?: {
     line: number;
     message: string;
+    hint?: string;
+    conditionContext?: string;
     phase: 'syntax' | 'runtime' | 'simulation';
   };
   outcomeReason?: string;
@@ -160,9 +245,12 @@ export interface RunResult {
 
 export interface LevelProgress {
   completed: boolean;
+  hardcoreCompleted?: boolean;
   stars: 0 | 1 | 2 | 3;
   bestSteps: number | null;
   bestLines: number | null;
+  bestEnergy: number | null;
+  bestGhost?: GhostStep[];
 }
 
 export interface UserProfile {

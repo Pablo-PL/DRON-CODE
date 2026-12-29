@@ -1,4 +1,4 @@
-import { LanguageId, LevelProgress, UserProfile } from '../types';
+import { GhostStep, LanguageId, LevelProgress, UserProfile } from '../types';
 
 const STORAGE_USERS_KEY = 'droncode_users_v1';
 const STORAGE_SESSION_KEY = 'droncode_session_v1';
@@ -8,6 +8,22 @@ interface StoredUserRecord {
   salt: string;
   passwordHash: string;
   profile: UserProfile;
+}
+
+export interface ProgressExtra {
+  energyUsed?: number;
+  ghostTrace?: GhostStep[];
+  hardcore?: boolean;
+}
+
+export interface LeaderboardEntry {
+  username: string;
+  stars: 0 | 1 | 2 | 3;
+  bestSteps: number | null;
+  bestLines: number | null;
+  bestEnergy: number | null;
+  hardcoreCompleted: boolean;
+  badges: ('min-steps' | 'min-lines' | 'min-energy' | 'hardcore')[];
 }
 
 /**
@@ -119,9 +135,19 @@ export interface AuthStorageAdapter {
   login(username: string, password: string): { ok: true; profile: UserProfile } | { ok: false; error: string };
   logout(): void;
   getCurrentUser(): UserProfile | null;
-  saveProgress(username: string, levelId: string, stars: 0 | 1 | 2 | 3, steps: number, lines: number): UserProfile | null;
+  saveProgress(
+    username: string,
+    levelId: string,
+    stars: 0 | 1 | 2 | 3,
+    steps: number,
+    lines: number,
+    extra?: ProgressExtra
+  ): UserProfile | null;
   saveCodeDraft(username: string, levelId: string, lang: LanguageId, code: string): void;
   setPreferredLanguage(username: string, lang: LanguageId): void;
+  getLocalLeaderboard(levelId: string): LeaderboardEntry[];
+  exportUserSaveJson(username: string): string | null;
+  importUserSaveJson(username: string, json: string): { ok: true; profile: UserProfile } | { ok: false; error: string };
 }
 
 class MemoryFallbackStorage {
@@ -270,7 +296,8 @@ export class LocalAuthStorage implements AuthStorageAdapter {
     levelId: string,
     stars: 0 | 1 | 2 | 3,
     steps: number,
-    lines: number
+    lines: number,
+    extra: ProgressExtra = {}
   ): UserProfile | null {
     const key = username.toLowerCase();
     const users = this.readUsers();
@@ -279,16 +306,28 @@ export class LocalAuthStorage implements AuthStorageAdapter {
 
     const prev: LevelProgress = rec.profile.progress[levelId] ?? {
       completed: false,
+      hardcoreCompleted: false,
       stars: 0,
       bestSteps: null,
       bestLines: null,
+      bestEnergy: null,
     };
+
+    const energy = extra.energyUsed ?? steps;
+    const improvedSteps = prev.bestSteps === null || steps <= prev.bestSteps;
+    const nextGhost =
+      extra.ghostTrace && extra.ghostTrace.length > 0 && (improvedSteps || !prev.bestGhost)
+        ? extra.ghostTrace
+        : prev.bestGhost;
 
     rec.profile.progress[levelId] = {
       completed: prev.completed || stars > 0,
+      hardcoreCompleted: Boolean(prev.hardcoreCompleted || (extra.hardcore && stars > 0)),
       stars: Math.max(prev.stars, stars) as 0 | 1 | 2 | 3,
       bestSteps: prev.bestSteps === null ? steps : Math.min(prev.bestSteps, steps),
       bestLines: prev.bestLines === null ? lines : Math.min(prev.bestLines, lines),
+      bestEnergy: prev.bestEnergy === null || prev.bestEnergy === undefined ? energy : Math.min(prev.bestEnergy, energy),
+      bestGhost: nextGhost,
     };
 
     this.writeUsers(users);
@@ -316,6 +355,152 @@ export class LocalAuthStorage implements AuthStorageAdapter {
 
     rec.profile.preferredLanguage = lang;
     this.writeUsers(users);
+  }
+
+  getLocalLeaderboard(levelId: string): LeaderboardEntry[] {
+    const users = this.readUsers();
+    const entries: LeaderboardEntry[] = [];
+
+    for (const rec of Object.values(users)) {
+      const p = rec.profile.progress[levelId];
+      if (!p || !p.completed) continue;
+      entries.push({
+        username: rec.profile.username,
+        stars: p.stars,
+        bestSteps: p.bestSteps,
+        bestLines: p.bestLines,
+        bestEnergy: p.bestEnergy ?? p.bestSteps,
+        hardcoreCompleted: Boolean(p.hardcoreCompleted),
+        badges: [],
+      });
+    }
+
+    if (entries.length === 0) return [];
+
+    const minSteps = Math.min(...entries.map((e) => e.bestSteps ?? Infinity));
+    const minLines = Math.min(...entries.map((e) => e.bestLines ?? Infinity));
+    const minEnergy = Math.min(...entries.map((e) => e.bestEnergy ?? Infinity));
+
+    for (const e of entries) {
+      if (e.bestSteps !== null && e.bestSteps === minSteps) e.badges.push('min-steps');
+      if (e.bestLines !== null && e.bestLines === minLines) e.badges.push('min-lines');
+      if (e.bestEnergy !== null && e.bestEnergy === minEnergy) e.badges.push('min-energy');
+      if (e.hardcoreCompleted) e.badges.push('hardcore');
+    }
+
+    entries.sort((a, b) => {
+      if (b.stars !== a.stars) return b.stars - a.stars;
+      const sa = a.bestSteps ?? 9999;
+      const sb = b.bestSteps ?? 9999;
+      if (sa !== sb) return sa - sb;
+      return (a.bestLines ?? 9999) - (b.bestLines ?? 9999);
+    });
+
+    return entries;
+  }
+
+  exportUserSaveJson(username: string): string | null {
+    const key = username.toLowerCase();
+    const users = this.readUsers();
+    const rec = users[key];
+    if (!rec) return null;
+    return JSON.stringify(
+      {
+        format: 'dronlab-save-v2',
+        exportedAt: new Date().toISOString(),
+        username: rec.profile.username,
+        preferredLanguage: rec.profile.preferredLanguage,
+        progress: rec.profile.progress,
+        savedCode: rec.profile.savedCode,
+      },
+      null,
+      2
+    );
+  }
+
+  importUserSaveJson(
+    username: string,
+    json: string
+  ): { ok: true; profile: UserProfile } | { ok: false; error: string } {
+    const key = username.toLowerCase();
+    const users = this.readUsers();
+    const rec = users[key];
+    if (!rec) return { ok: false, error: 'Nie znaleziono aktywnego profilu.' };
+
+    try {
+      const parsed = JSON.parse(json) as {
+        format?: string;
+        preferredLanguage?: LanguageId;
+        progress?: Record<string, LevelProgress>;
+        savedCode?: Record<string, Partial<Record<LanguageId, string>>>;
+      };
+      if (!parsed || typeof parsed !== 'object' || (!parsed.progress && !parsed.savedCode)) {
+        return { ok: false, error: 'Plik zapisu nie zawiera danych postępu DronLab.' };
+      }
+
+      // Merge progress keeping highest stars / lowest steps / lines / energy
+      if (parsed.progress && typeof parsed.progress === 'object') {
+        for (const [lvlId, incoming] of Object.entries(parsed.progress)) {
+          if (!incoming || typeof incoming !== 'object') continue;
+          const prev = rec.profile.progress[lvlId];
+          if (!prev) {
+            rec.profile.progress[lvlId] = {
+              completed: Boolean(incoming.completed),
+              hardcoreCompleted: Boolean(incoming.hardcoreCompleted),
+              stars: (Math.max(0, Math.min(3, Number(incoming.stars) || 0)) as 0 | 1 | 2 | 3),
+              bestSteps: typeof incoming.bestSteps === 'number' ? incoming.bestSteps : null,
+              bestLines: typeof incoming.bestLines === 'number' ? incoming.bestLines : null,
+              bestEnergy: typeof incoming.bestEnergy === 'number' ? incoming.bestEnergy : null,
+              bestGhost: Array.isArray(incoming.bestGhost) ? incoming.bestGhost : undefined,
+            };
+          } else {
+            rec.profile.progress[lvlId] = {
+              completed: prev.completed || Boolean(incoming.completed),
+              hardcoreCompleted: Boolean(prev.hardcoreCompleted || incoming.hardcoreCompleted),
+              stars: Math.max(prev.stars, Number(incoming.stars) || 0) as 0 | 1 | 2 | 3,
+              bestSteps:
+                typeof incoming.bestSteps === 'number'
+                  ? prev.bestSteps === null
+                    ? incoming.bestSteps
+                    : Math.min(prev.bestSteps, incoming.bestSteps)
+                  : prev.bestSteps,
+              bestLines:
+                typeof incoming.bestLines === 'number'
+                  ? prev.bestLines === null
+                    ? incoming.bestLines
+                    : Math.min(prev.bestLines, incoming.bestLines)
+                  : prev.bestLines,
+              bestEnergy:
+                typeof incoming.bestEnergy === 'number'
+                  ? prev.bestEnergy === null || prev.bestEnergy === undefined
+                    ? incoming.bestEnergy
+                    : Math.min(prev.bestEnergy, incoming.bestEnergy)
+                  : prev.bestEnergy,
+              bestGhost: prev.bestGhost ?? (Array.isArray(incoming.bestGhost) ? incoming.bestGhost : undefined),
+            };
+          }
+        }
+      }
+
+      if (parsed.savedCode && typeof parsed.savedCode === 'object') {
+        for (const [lvlId, langs] of Object.entries(parsed.savedCode)) {
+          if (!langs || typeof langs !== 'object') continue;
+          rec.profile.savedCode[lvlId] = {
+            ...(rec.profile.savedCode[lvlId] ?? {}),
+            ...langs,
+          };
+        }
+      }
+
+      if (parsed.preferredLanguage) {
+        rec.profile.preferredLanguage = parsed.preferredLanguage;
+      }
+
+      this.writeUsers(users);
+      return { ok: true, profile: rec.profile };
+    } catch {
+      return { ok: false, error: 'Niepoprawny plik JSON zapisu postępów.' };
+    }
   }
 }
 

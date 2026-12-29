@@ -1,14 +1,18 @@
+import { LanguageId } from '../types';
 import {
   ACTION_BLOCKS,
   BLOCK_CONDITIONS,
   BlockActionKind,
   BlockConditionKind,
+  BlockLintWarning,
   BlockNode,
+  blocksToCodePreview,
   compileBlocks,
   countBlockNodes,
   createActionBlock,
   createControlBlock,
   deserializeBlocks,
+  lintBlocks,
   serializeBlocks,
 } from '../lang/blocks';
 
@@ -31,18 +35,24 @@ const ACTION_LABELS = new Map(ACTION_BLOCKS.map((a) => [a.action, a.label]));
 
 /**
  * Visual Scratch-style block programming workbench with drag-and-drop,
- * 1-click insertion into targeted slots, nested loops/conditionals, and live step highlighting.
+ * 1-click insertion into targeted slots, nested loops/conditionals,
+ * live bidirectional code preview, static while-loop linter, and step highlighting.
  */
 export class BlockEditor {
   private root: HTMLElement;
   private paletteEl: HTMLElement;
   private canvasHeadEl: HTMLElement;
+  private lintBannerEl: HTMLElement;
   private canvasListEl: HTMLElement;
+  private previewWrapEl: HTMLElement;
 
   private blocks: BlockNode[] = [];
   private activeTarget: SlotTarget = { parentId: null, branch: 'body' };
   private activeBlockId: string | null = null;
   private errorBlockId: string | null = null;
+  private lintWarnings: BlockLintWarning[] = [];
+  private showCodePreview = true;
+  private previewLang: Exclude<LanguageId, 'blocks'> = 'python';
   private lineToBlockId = new Map<number, string>();
   private dragPayload: DragPayload | null = null;
   private callbacks: BlockEditorCallbacks;
@@ -64,11 +74,20 @@ export class BlockEditor {
     this.canvasHeadEl = document.createElement('div');
     this.canvasHeadEl.className = 'block-canvas-head';
 
+    this.lintBannerEl = document.createElement('div');
+    this.lintBannerEl.className = 'blk-lint-banner';
+    this.lintBannerEl.setAttribute('role', 'status');
+
     this.canvasListEl = document.createElement('div');
     this.canvasListEl.className = 'block-canvas-list';
 
+    this.previewWrapEl = document.createElement('div');
+    this.previewWrapEl.className = 'blk-code-preview';
+
     canvasWrap.appendChild(this.canvasHeadEl);
+    canvasWrap.appendChild(this.lintBannerEl);
     canvasWrap.appendChild(this.canvasListEl);
+    canvasWrap.appendChild(this.previewWrapEl);
     this.root.appendChild(this.paletteEl);
     this.root.appendChild(canvasWrap);
     container.appendChild(this.root);
@@ -389,6 +408,7 @@ export class BlockEditor {
 
     const totalBlocks = this.blocks.length === 0 ? 0 : countBlockNodes(this.blocks);
     const isRootTarget = this.activeTarget.parentId === null;
+    this.lintWarnings = lintBlocks(this.blocks);
 
     this.canvasHeadEl.innerHTML = `
       <span class="blk-head-count">Klocki: <strong>${totalBlocks}</strong></span>
@@ -396,11 +416,19 @@ export class BlockEditor {
         Cel: <strong>${this.describeTarget()}</strong>
         ${!isRootTarget ? '<button class="btn-link" id="blk-target-root" type="button">Główny</button>' : ''}
       </span>
-      <button class="btn-link" id="blk-clear-all" type="button">Wyczyść</button>
+      <div class="blk-head-actions">
+        <button class="btn-link" id="blk-toggle-preview" type="button">${this.showCodePreview ? 'Ukryj kod' : 'Podgląd kodu'}</button>
+        <button class="btn-link" id="blk-clear-all" type="button">Wyczyść</button>
+      </div>
     `;
 
     this.canvasHeadEl.querySelector('#blk-target-root')?.addEventListener('click', () => {
       this.activeTarget = { parentId: null, branch: 'body' };
+      this.renderCanvas();
+    });
+
+    this.canvasHeadEl.querySelector('#blk-toggle-preview')?.addEventListener('click', () => {
+      this.showCodePreview = !this.showCodePreview;
       this.renderCanvas();
     });
 
@@ -410,10 +438,74 @@ export class BlockEditor {
       this.emitChange();
     });
 
+    // Static while-loop / empty-block linter warnings
+    if (this.lintWarnings.length > 0) {
+      const hasErr = this.lintWarnings.some((w) => w.severity === 'error');
+      this.lintBannerEl.style.display = 'flex';
+      this.lintBannerEl.className = `blk-lint-banner ${hasErr ? 'is-err' : 'is-warn'}`;
+      this.lintBannerEl.innerHTML = this.lintWarnings
+        .slice(0, 2)
+        .map((w) => `<div class="blk-lint-row">${w.severity === 'error' ? '[BŁĄD]' : '[UWAGA]'} ${this.escapeHtml(w.message)}</div>`)
+        .join('');
+    } else {
+      this.lintBannerEl.style.display = 'none';
+      this.lintBannerEl.innerHTML = '';
+    }
+
     this.canvasListEl.innerHTML = '';
     const rootSlot = this.buildSlotElement(this.blocks, { parentId: null, branch: 'body' }, true);
     this.canvasListEl.appendChild(rootSlot);
+
+    // Mark blocks that triggered linter warnings
+    const warnById = new Map(this.lintWarnings.map((w) => [w.blockId, w]));
+    this.canvasListEl.querySelectorAll<HTMLElement>('.blk-node').forEach((el) => {
+      const w = warnById.get(el.dataset.blockId ?? '');
+      el.classList.toggle('is-lint-warn', w?.severity === 'warn');
+      el.classList.toggle('is-lint-err', w?.severity === 'error');
+    });
+
+    this.renderCodePreview();
     this.syncHighlightClasses();
+  }
+
+  private renderCodePreview(): void {
+    if (!this.showCodePreview) {
+      this.previewWrapEl.style.display = 'none';
+      return;
+    }
+    this.previewWrapEl.style.display = 'flex';
+    const generated = blocksToCodePreview(this.blocks, this.previewLang);
+    const langs: { id: Exclude<LanguageId, 'blocks'>; label: string }[] = [
+      { id: 'python', label: 'Python' },
+      { id: 'javascript', label: 'JS' },
+      { id: 'java', label: 'Java' },
+      { id: 'c', label: 'C' },
+    ];
+    this.previewWrapEl.innerHTML = `
+      <div class="blk-preview-bar">
+        <span class="blk-preview-title">Wygenerowany kod</span>
+        <div class="blk-preview-langs">
+          ${langs
+            .map(
+              (l) =>
+                `<button type="button" class="blk-plang-btn${l.id === this.previewLang ? ' is-active' : ''}" data-plang="${l.id}">${l.label}</button>`
+            )
+            .join('')}
+        </div>
+      </div>
+      <pre class="blk-preview-pre">${this.escapeHtml(generated)}</pre>
+    `;
+
+    this.previewWrapEl.querySelectorAll<HTMLButtonElement>('[data-plang]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.previewLang = btn.dataset.plang as Exclude<LanguageId, 'blocks'>;
+        this.renderCodePreview();
+      });
+    });
+  }
+
+  private escapeHtml(str: string): string {
+    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
   private buildSlotElement(list: BlockNode[], target: SlotTarget, isRoot: boolean): HTMLElement {

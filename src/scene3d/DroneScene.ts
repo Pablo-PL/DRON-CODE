@@ -1,7 +1,18 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Direction, LevelDef, SimEvent, UiMode, WorldSnapshot, WorldThemeId } from '../types';
-import { charToTile, posKey } from '../engine/simulator';
+import {
+  CameraMode,
+  Direction,
+  GhostStep,
+  LevelDef,
+  PackageWeight,
+  SimEvent,
+  UiMode,
+  WindMode,
+  WorldSnapshot,
+  WorldThemeId,
+} from '../types';
+import { charToTile, DIR_DELTAS, posKey } from '../engine/simulator';
 import { createDroneRig, DroneRig } from './DroneModel';
 import { getThemeTextures, getWorldTheme, WorldThemeMeta } from './themes';
 
@@ -29,13 +40,17 @@ interface LaserVisual {
   id: string;
   beamCore: THREE.Mesh;
   beamGlow: THREE.Mesh;
+  warningDashes: THREE.Group;
   emitterMats: THREE.MeshStandardMaterial[];
+  statusPrisms: THREE.Mesh[];
 }
 
 interface GateVisual {
   key: string;
   barrierGroup: THREE.Group;
   targetY: number;
+  timerPips: THREE.Mesh[];
+  maxDuration: number;
 }
 
 interface SwitchVisual {
@@ -44,17 +59,35 @@ interface SwitchVisual {
   buttonMat: THREE.MeshStandardMaterial;
 }
 
+interface ScanZoneVisual {
+  key: string;
+  ring: THREE.Mesh;
+  ringMat: THREE.MeshStandardMaterial;
+  core: THREE.Mesh;
+  coreMat: THREE.MeshStandardMaterial;
+  scanned: boolean;
+}
+
+interface WindVisual {
+  group: THREE.Group;
+  streaks: THREE.Mesh[];
+  dir: Direction;
+  mode: WindMode;
+}
+
 interface PackageVisual {
   id: string;
   group: THREE.Group;
   accentMat: THREE.MeshStandardMaterial;
   baseColor: number;
+  weight: PackageWeight;
 }
 
 export interface SceneCallbacks {
   onEventStart?: (event: SimEvent, index: number, total: number) => void;
   onSnapshot?: (snapshot: WorldSnapshot) => void;
   onPlaybackEnd?: (completedAll: boolean) => void;
+  onContextLostChange?: (lost: boolean) => void;
 }
 
 function dirToYaw(dir: Direction): number {
@@ -84,6 +117,26 @@ function easeOutCubic(t: number): number {
   return 1 - Math.pow(1 - t, 3);
 }
 
+function createBadgeTexture(label: string, bg: string, fg: string, border: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, 128, 128);
+  ctx.strokeStyle = border;
+  ctx.lineWidth = 8;
+  ctx.strokeRect(8, 8, 112, 112);
+  ctx.fillStyle = fg;
+  ctx.font = 'bold 42px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 64, 66);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export class DroneScene {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
@@ -95,8 +148,9 @@ export class DroneScene {
   private clock = new THREE.Clock();
   private elapsed = 0;
   private pausedForHiddenTab = false;
+  private contextLost = false;
 
-  // Lights kept as fields to adapt smoothly to Light/Dark & board dimensions
+  // Lights
   private hemiLight!: THREE.HemisphereLight;
   private keyLight!: THREE.DirectionalLight;
   private rimLight!: THREE.DirectionalLight;
@@ -106,6 +160,15 @@ export class DroneScene {
   private trailGroup = new THREE.Group();
 
   private drone: DroneRig;
+  private ghostGroup: THREE.Group;
+  private ghostTrace: GhostStep[] = [];
+  private ghostEnabled = false;
+
+  // Next-tile target telemetry indicator (color + shape independent)
+  private nextTileGroup: THREE.Group;
+  private nextTileBracketMat: THREE.MeshBasicMaterial;
+  private nextTileCrossGroup: THREE.Group;
+
   private level: LevelDef | null = null;
   private lastSnapshot: WorldSnapshot | null = null;
   private themeId: WorldThemeId = 'lab';
@@ -121,12 +184,14 @@ export class DroneScene {
   private laserMap = new Map<string, LaserVisual>();
   private gateMap = new Map<string, GateVisual>();
   private switchMap = new Map<string, SwitchVisual>();
+  private scanZoneMap = new Map<string, ScanZoneVisual>();
+  private windVisuals: WindVisual[] = [];
   private fogMap = new Map<string, THREE.Mesh>();
   private goalRings: THREE.Mesh[] = [];
   private chargerRings: THREE.Mesh[] = [];
   private dropzoneMarkers: THREE.Mesh[] = [];
 
-  // Shared reusable FX geometries (avoid per-event allocation)
+  // Shared reusable FX geometries & materials
   private particles: Particle[] = [];
   private rings: ExpandingRing[] = [];
   private sparkGeo = new THREE.OctahedronGeometry(0.045, 0);
@@ -135,26 +200,45 @@ export class DroneScene {
   private sharedTileGeo = new THREE.BoxGeometry(TILE_SIZE - 0.04, 0.06, TILE_SIZE - 0.04);
   private sharedWallGeo = new THREE.BoxGeometry(1.1, 0.48, 1.1);
   private sharedWallCapGeo = new THREE.BoxGeometry(1.0, 0.07, 1.0);
-  private trailMat = new THREE.MeshBasicMaterial({
+  private scanBadgeTex: THREE.CanvasTexture;
+  private windPushTex: THREE.CanvasTexture;
+  private windDrainTex: THREE.CanvasTexture;
+
+  private trailNormalMat = new THREE.MeshBasicMaterial({
     color: 0xd64515,
     transparent: true,
-    opacity: 0.46,
+    opacity: 0.48,
+  });
+  private trailCargoMat = new THREE.MeshBasicMaterial({
+    color: 0xd97706,
+    transparent: true,
+    opacity: 0.62,
+  });
+  private trailBoostMat = new THREE.MeshBasicMaterial({
+    color: 0x1f7a4c,
+    transparent: true,
+    opacity: 0.62,
   });
 
-  // Exact aspect-aware camera framing
+  // Camera modes & smooth framing
+  private cameraMode: CameraMode = 'orbit';
   private homeCamPos = new THREE.Vector3(0, 8, 8);
   private homeTarget = new THREE.Vector3(0, 0.16, 0);
+  private topDownCamPos = new THREE.Vector3(0, 12, 0.15);
   private userAdjustedCamera = false;
   private cameraResetAnim: {
     t: number;
     startPos: THREE.Vector3;
     startTarget: THREE.Vector3;
+    endPos: THREE.Vector3;
+    endTarget: THREE.Vector3;
   } | null = null;
   private shakeIntensity = 0;
 
   // Timeline playback state
   private callbacks: SceneCallbacks;
   private events: SimEvent[] = [];
+  private initialSnapshot: WorldSnapshot | null = null;
   private eventIdx = -1;
   private activeEvent: SimEvent | null = null;
   private eventElapsed = 0;
@@ -178,11 +262,31 @@ export class DroneScene {
       this.pausedForHiddenTab = true;
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
-    } else if (this.pausedForHiddenTab) {
+    } else if (this.pausedForHiddenTab && !this.contextLost) {
       this.pausedForHiddenTab = false;
       this.clock.getDelta();
       this.animate();
     }
+  };
+
+  private readonly onContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.contextLost = true;
+    cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
+    this.callbacks.onContextLostChange?.(true);
+  };
+
+  private readonly onContextRestored = (): void => {
+    this.contextLost = false;
+    this.setupEnvironment();
+    if (this.level && this.lastSnapshot) {
+      this.rebuildArenaGeometry(this.level);
+      this.applySnapshotImmediate(this.lastSnapshot);
+    }
+    this.clock.getDelta();
+    this.animate();
+    this.callbacks.onContextLostChange?.(false);
   };
 
   constructor(container: HTMLElement, callbacks: SceneCallbacks = {}) {
@@ -191,24 +295,27 @@ export class DroneScene {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(this.activeTheme.palette.lightBg);
-    this.scene.fog = new THREE.Fog(this.activeTheme.palette.lightBg, 26, 56);
+    this.scene.fog = new THREE.Fog(this.activeTheme.palette.lightBg, 26, 58);
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
 
-    this.camera = new THREE.PerspectiveCamera(38, w / h, 0.1, 100);
+    this.camera = new THREE.PerspectiveCamera(38, w / h, 0.1, 120);
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
     });
     this.renderer.setSize(w, h);
-    // Cap pixel ratio at 1.5 for crisp visuals with ~44% fewer shaded fragments on retina screens
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     container.appendChild(this.renderer.domElement);
+
+    this.scanBadgeTex = createBadgeTexture('SCAN', '#16343c', '#5eead4', '#0d9488');
+    this.windPushTex = createBadgeTexture('>>>', '#13372c', '#c8e6c9', '#1f7a4c');
+    this.windDrainTex = createBadgeTexture('! !', '#422019', '#fdba74', '#c42828');
 
     this.setupEnvironment();
     this.setupLights();
@@ -221,6 +328,16 @@ export class DroneScene {
     this.drone.applyTheme(this.activeTheme);
     this.scene.add(this.drone.root);
 
+    this.ghostGroup = this.buildGhostDrone();
+    this.ghostGroup.visible = false;
+    this.scene.add(this.ghostGroup);
+
+    const nextTileBuilt = this.buildNextTileIndicator();
+    this.nextTileGroup = nextTileBuilt.group;
+    this.nextTileBracketMat = nextTileBuilt.mat;
+    this.nextTileCrossGroup = nextTileBuilt.crossGroup;
+    this.scene.add(this.nextTileGroup);
+
     // Constrained OrbitControls — rotates around vertical Y axis (+/-75°), never full 360°
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -230,10 +347,10 @@ export class DroneScene {
     this.controls.zoomSpeed = 0.85;
     this.controls.minAzimuthAngle = -Math.PI * 0.42;
     this.controls.maxAzimuthAngle = Math.PI * 0.42;
-    this.controls.minPolarAngle = Math.PI * 0.14;
+    this.controls.minPolarAngle = Math.PI * 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.42;
     this.controls.minDistance = 4.0;
-    this.controls.maxDistance = 24;
+    this.controls.maxDistance = 26;
 
     this.controls.addEventListener('start', () => {
       this.cameraResetAnim = null;
@@ -243,8 +360,94 @@ export class DroneScene {
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
 
     this.animate();
+  }
+
+  private buildGhostDrone(): THREE.Group {
+    const root = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x0ea5e9,
+      transparent: true,
+      opacity: 0.36,
+      wireframe: false,
+      depthWrite: false,
+    });
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.18, 0), mat);
+    core.scale.set(1.2, 0.55, 1.4);
+    core.position.y = 0.68;
+    root.add(core);
+
+    const armGeo = new THREE.BoxGeometry(0.76, 0.035, 0.045);
+    const arm1 = new THREE.Mesh(armGeo, mat);
+    arm1.rotation.y = Math.PI / 4;
+    arm1.position.y = 0.68;
+    const arm2 = new THREE.Mesh(armGeo, mat);
+    arm2.rotation.y = -Math.PI / 4;
+    arm2.position.y = 0.68;
+    root.add(arm1, arm2);
+
+    const ringGeo = new THREE.TorusGeometry(0.14, 0.015, 6, 16);
+    for (const [rx, rz] of [
+      [-0.27, -0.27],
+      [0.27, -0.27],
+      [-0.27, 0.27],
+      [0.27, 0.27],
+    ]) {
+      const r = new THREE.Mesh(ringGeo, mat);
+      r.rotation.x = Math.PI / 2;
+      r.position.set(rx, 0.72, rz);
+      root.add(r);
+    }
+    return root;
+  }
+
+  private buildNextTileIndicator(): {
+    group: THREE.Group;
+    mat: THREE.MeshBasicMaterial;
+    crossGroup: THREE.Group;
+  } {
+    const group = new THREE.Group();
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0x1f7a4c,
+      transparent: true,
+      opacity: 0.8,
+      depthWrite: false,
+    });
+
+    const segLong = new THREE.BoxGeometry(0.32, 0.025, 0.055);
+    const segShort = new THREE.BoxGeometry(0.055, 0.025, 0.32);
+    const corners: [number, number][] = [
+      [-1, -1],
+      [1, -1],
+      [-1, 1],
+      [1, 1],
+    ];
+    for (const [sx, sz] of corners) {
+      const h = new THREE.Mesh(segLong, mat);
+      h.position.set(sx * 0.34, 0.05, sz * 0.48);
+      const v = new THREE.Mesh(segShort, mat);
+      v.position.set(sx * 0.48, 0.05, sz * 0.34);
+      group.add(h, v);
+    }
+
+    // Diagonal X cross (shown when target tile is blocked or laser active — accessible without color alone)
+    const crossGroup = new THREE.Group();
+    const diagGeo = new THREE.BoxGeometry(0.76, 0.025, 0.06);
+    const d1 = new THREE.Mesh(diagGeo, mat);
+    d1.rotation.y = Math.PI / 4;
+    d1.position.y = 0.055;
+    const d2 = new THREE.Mesh(diagGeo, mat);
+    d2.rotation.y = -Math.PI / 4;
+    d2.position.y = 0.055;
+    crossGroup.add(d1, d2);
+    crossGroup.visible = false;
+    group.add(crossGroup);
+
+    group.visible = false;
+    return { group, mat, crossGroup };
   }
 
   private setupEnvironment(): void {
@@ -285,13 +488,12 @@ export class DroneScene {
     this.hemiLight = new THREE.HemisphereLight(0xffffff, 0xb8c3d0, 1.15);
     this.scene.add(this.hemiLight);
 
-    // 1024x1024 shadow map with tight dynamic frustum = sharp shadows + 4x faster shadow pass
     this.keyLight = new THREE.DirectionalLight(0xfffaf2, 1.85);
     this.keyLight.position.set(8, 17, 10);
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(1024, 1024);
     this.keyLight.shadow.camera.near = 2;
-    this.keyLight.shadow.camera.far = 40;
+    this.keyLight.shadow.camera.far = 42;
     this.keyLight.shadow.bias = -0.0005;
     this.scene.add(this.keyLight);
 
@@ -323,7 +525,7 @@ export class DroneScene {
       this.rimLight.intensity = 0.68;
       this.renderer.toneMappingExposure = 1.05;
     }
-    this.trailMat.color.setHex(this.activeTheme.palette.trail);
+    this.trailNormalMat.color.setHex(this.activeTheme.palette.trail);
   }
 
   private gridToWorld(gx: number, gy: number): THREE.Vector3 {
@@ -339,17 +541,23 @@ export class DroneScene {
       this.sharedWallGeo,
       this.sharedWallCapGeo,
     ]);
+    const sharedMats = new Set<THREE.Material>([
+      this.trailNormalMat,
+      this.trailCargoMat,
+      this.trailBoostMat,
+    ]);
 
     group.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (mesh.geometry && (!preserveSharedGeos || !sharedSet.has(mesh.geometry))) {
         mesh.geometry.dispose();
       }
-      if (mesh.material && mesh.material !== this.trailMat) {
+      if (mesh.material) {
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const m of mats) {
-          // Do not dispose cached ThemeTextureSet maps; only dispose the material shell
-          m.dispose();
+          if (!sharedMats.has(m)) {
+            m.dispose();
+          }
         }
       }
     });
@@ -359,9 +567,6 @@ export class DroneScene {
     }
   }
 
-  /**
-   * Switches 3D world theme or Light/Dark mode live while keeping camera & current world state.
-   */
   setAppearance(themeId: WorldThemeId, uiMode: UiMode): void {
     if (this.themeId === themeId && this.uiMode === uiMode) return;
     this.themeId = themeId;
@@ -376,7 +581,7 @@ export class DroneScene {
       const prevAdjusted = this.userAdjustedCamera;
       this.rebuildArenaGeometry(this.level);
       this.applySnapshotImmediate(this.lastSnapshot);
-      if (prevAdjusted) {
+      if (prevAdjusted && (this.cameraMode === 'orbit' || this.cameraMode === 'topdown')) {
         this.camera.position.copy(prevCam);
         this.controls.target.copy(prevTarget);
         this.controls.update();
@@ -402,12 +607,19 @@ export class DroneScene {
 
     this.homeTarget.set(0, 0.16, 0);
     this.homeCamPos.copy(this.homeTarget).addScaledVector(dir, dist);
+
+    // Tactical top-down fit distance
+    const topH = (this.boardWorldD * 1.14) / (2 * Math.tan(vFov / 2));
+    const topW = (this.boardWorldW * 1.14) / (2 * Math.tan(hFov / 2));
+    this.topDownCamPos.set(0, Math.max(7.2, topH, topW), 0.14);
+
     this.controls.minDistance = Math.max(3.6, dist * 0.42);
-    this.controls.maxDistance = Math.max(18, dist * 1.85);
+    this.controls.maxDistance = Math.max(20, dist * 1.9);
   }
 
   loadLevel(level: LevelDef, initialSnapshot: WorldSnapshot): void {
     this.level = level;
+    this.initialSnapshot = initialSnapshot;
     this.stopPlayback();
     this.disposeGroup(this.trailGroup);
     this.disposeGroup(this.fxGroup);
@@ -421,7 +633,6 @@ export class DroneScene {
     this.boardWorldW = level.width * TILE_SIZE + 0.55;
     this.boardWorldD = level.height * TILE_SIZE + 0.55;
 
-    // Fit directional shadow frustum tightly to this board for sharp 1024x1024 shadows
     const shadowHalf = Math.max(this.boardWorldW, this.boardWorldD) * 0.68;
     this.keyLight.shadow.camera.left = -shadowHalf;
     this.keyLight.shadow.camera.right = shadowHalf;
@@ -433,9 +644,15 @@ export class DroneScene {
     this.rebuildArenaGeometry(level);
 
     this.computeFitCamera();
-    this.camera.position.copy(this.homeCamPos);
-    this.controls.target.copy(this.homeTarget);
-    this.controls.update();
+    if (this.cameraMode === 'topdown') {
+      this.camera.position.copy(this.topDownCamPos);
+      this.controls.target.set(0, 0, 0);
+      this.controls.update();
+    } else if (this.cameraMode === 'orbit') {
+      this.camera.position.copy(this.homeCamPos);
+      this.controls.target.copy(this.homeTarget);
+      this.controls.update();
+    }
 
     this.applySnapshotImmediate(initialSnapshot);
   }
@@ -448,6 +665,8 @@ export class DroneScene {
     this.laserMap.clear();
     this.gateMap.clear();
     this.switchMap.clear();
+    this.scanZoneMap.clear();
+    this.windVisuals = [];
     this.fogMap.clear();
     this.goalRings = [];
     this.chargerRings = [];
@@ -472,7 +691,6 @@ export class DroneScene {
     plinth.castShadow = true;
     this.arenaGroup.add(plinth);
 
-    // Subtle ground contact shadow beneath platform
     const baseShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(this.boardWorldW + 1.1, this.boardWorldD + 1.1),
       new THREE.MeshBasicMaterial({
@@ -486,7 +704,15 @@ export class DroneScene {
     baseShadow.position.y = -0.39;
     this.arenaGroup.add(baseShadow);
 
-    // 2. Collect tile & wall positions for GPU InstancedMesh batching (4 draw calls total!)
+    // Timed gate durations lookup
+    const gateDurations = new Map<string, number>();
+    for (const lk of level.links ?? []) {
+      if (lk.duration && lk.duration > 0) {
+        gateDurations.set(posKey(lk.gatePos.x, lk.gatePos.y), lk.duration);
+      }
+    }
+
+    // 2. Collect tile & wall positions for InstancedMesh batching
     const floorEven: THREE.Vector3[] = [];
     const floorOdd: THREE.Vector3[] = [];
     const wallPositions: THREE.Vector3[] = [];
@@ -511,7 +737,9 @@ export class DroneScene {
         } else if (tileType === 'switch') {
           this.buildSwitchProp(x, y, pos.x, pos.z);
         } else if (tileType === 'gate') {
-          this.buildGateProp(x, y, pos.x, pos.z);
+          this.buildGateProp(x, y, pos.x, pos.z, gateDurations.get(posKey(x, y)) ?? 0);
+        } else if (tileType === 'scanzone') {
+          this.buildScanZoneProp(x, y, pos.x, pos.z);
         }
 
         if (level.fogOfWar) {
@@ -534,7 +762,6 @@ export class DroneScene {
 
     const dummy = new THREE.Object3D();
 
-    // Instanced Floor Tiles A & B
     if (floorEven.length > 0) {
       const matA = new THREE.MeshStandardMaterial({
         map: tex.floorA,
@@ -571,7 +798,6 @@ export class DroneScene {
       this.arenaGroup.add(instB);
     }
 
-    // Instanced Theme-Textured Walls + Caps
     if (wallPositions.length > 0) {
       const wallSideMat = new THREE.MeshStandardMaterial({
         map: tex.wallSide,
@@ -620,7 +846,7 @@ export class DroneScene {
       const tube = new THREE.Mesh(
         new THREE.TubeGeometry(curve, 20, 0.032, 6, false),
         new THREE.MeshStandardMaterial({
-          color: pal.conduit,
+          color: link.duration ? 0xd97706 : pal.conduit,
           roughness: 0.35,
           metalness: 0.2,
         })
@@ -628,14 +854,19 @@ export class DroneScene {
       this.arenaGroup.add(tube);
     }
 
-    // 4. Lasers
+    // 4. Wind / Air Current Zones
+    for (const wind of level.winds ?? []) {
+      this.buildWindProp(wind.x, wind.y, wind.dir, wind.mode);
+    }
+
+    // 5. Lasers
     for (const laser of level.lasers ?? []) {
       this.buildLaserProp(laser.id, laser.x, laser.y, laser.axis);
     }
 
-    // 5. Theme-Specific Cargo Props (Energy Cube / Shipping Parcel / Medical Kit / Eco Canister)
+    // 6. Cargo Props (Standard / Heavy / Fragile)
     for (const pkg of level.packages ?? []) {
-      this.buildPackageProp(pkg.id, pkg.x, pkg.y, pkg.color);
+      this.buildPackageProp(pkg.id, pkg.x, pkg.y, pkg.color, pkg.weight ?? 'standard');
     }
   }
 
@@ -644,7 +875,6 @@ export class DroneScene {
     const group = new THREE.Group();
     group.position.set(wx, 0, wz);
 
-    // Sculpted circular helipad with crisp painted 'H' texture on top
     const padSideMat = new THREE.MeshStandardMaterial({
       color: 0x242b33,
       metalness: 0.45,
@@ -770,6 +1000,101 @@ export class DroneScene {
     this.arenaGroup.add(group);
   }
 
+  private buildScanZoneProp(gx: number, gy: number, wx: number, wz: number): void {
+    const group = new THREE.Group();
+    group.position.set(wx, 0, wz);
+
+    const pad = new THREE.Mesh(
+      new THREE.BoxGeometry(0.96, 0.04, 0.96),
+      new THREE.MeshStandardMaterial({
+        map: this.scanBadgeTex,
+        metalness: 0.2,
+        roughness: 0.48,
+      })
+    );
+    pad.position.y = 0.02;
+    pad.receiveShadow = true;
+    group.add(pad);
+
+    const ringMat = new THREE.MeshStandardMaterial({
+      color: 0x0d9488,
+      emissive: 0x0d9488,
+      emissiveIntensity: 0.8,
+    });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.022, 8, 24), ringMat);
+    ring.rotation.x = Math.PI / 2;
+    ring.position.y = 0.24;
+    group.add(ring);
+
+    const coreMat = new THREE.MeshStandardMaterial({
+      color: 0x2dd4bf,
+      emissive: 0x0d9488,
+      emissiveIntensity: 0.75,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), coreMat);
+    core.position.y = 0.34;
+    group.add(core);
+
+    this.arenaGroup.add(group);
+    this.scanZoneMap.set(posKey(gx, gy), {
+      key: posKey(gx, gy),
+      ring,
+      ringMat,
+      core,
+      coreMat,
+      scanned: false,
+    });
+  }
+
+  private buildWindProp(gx: number, gy: number, dir: Direction, mode: WindMode): void {
+    const pos = this.gridToWorld(gx, gy);
+    const group = new THREE.Group();
+    group.position.set(pos.x, 0, pos.z);
+    // Rotate pad so local +X or -Z points along wind direction.
+    // Our badge '>>>' points along +X (East = dir 1). Rotate around Y:
+    const dirAngles: Record<Direction, number> = {
+      0: Math.PI / 2,  // North (-Z)
+      1: 0,            // East (+X)
+      2: -Math.PI / 2, // South (+Z)
+      3: Math.PI,      // West (-X)
+    };
+    group.rotation.y = dirAngles[dir];
+
+    const pad = new THREE.Mesh(
+      new THREE.BoxGeometry(0.98, 0.026, 0.98),
+      new THREE.MeshStandardMaterial({
+        map: mode === 'push' ? this.windPushTex : this.windDrainTex,
+        roughness: 0.55,
+        metalness: 0.15,
+      })
+    );
+    pad.position.y = 0.015;
+    pad.receiveShadow = true;
+    group.add(pad);
+
+    // Animated air-stream streaks drifting along local +X
+    const streakColor = mode === 'push' ? 0x1f7a4c : 0xd97706;
+    const streakMat = new THREE.MeshBasicMaterial({
+      color: streakColor,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+    });
+    const streakGeo = new THREE.BoxGeometry(0.32, 0.022, 0.032);
+    const streaks: THREE.Mesh[] = [];
+    for (let i = 0; i < 3; i++) {
+      const m = new THREE.Mesh(streakGeo, streakMat);
+      m.position.set(-0.35 + i * 0.35, 0.18 + (i % 2) * 0.16, (i - 1) * 0.24);
+      group.add(m);
+      streaks.push(m);
+    }
+
+    this.arenaGroup.add(group);
+    this.windVisuals.push({ group, streaks, dir, mode });
+  }
+
   private buildSwitchProp(gx: number, gy: number, wx: number, wz: number): void {
     const pal = this.activeTheme.palette;
     const group = new THREE.Group();
@@ -801,7 +1126,7 @@ export class DroneScene {
     this.switchMap.set(posKey(gx, gy), { key: posKey(gx, gy), buttonMesh, buttonMat });
   }
 
-  private buildGateProp(gx: number, gy: number, wx: number, wz: number): void {
+  private buildGateProp(gx: number, gy: number, wx: number, wz: number, maxDuration: number): void {
     const group = new THREE.Group();
     group.position.set(wx, 0, wz);
 
@@ -810,12 +1135,35 @@ export class DroneScene {
       metalness: 0.65,
       roughness: 0.35,
     });
-    const postGeo = new THREE.BoxGeometry(0.2, 0.78, 0.18);
+    const postGeo = new THREE.BoxGeometry(0.2, 0.82, 0.18);
     for (const zOff of [-0.52, 0.52]) {
       const post = new THREE.Mesh(postGeo, postMat);
-      post.position.set(0, 0.39, zOff);
+      post.position.set(0, 0.41, zOff);
       post.castShadow = true;
       group.add(post);
+    }
+
+    // Countdown pips on top bar for timed gates
+    const timerPips: THREE.Mesh[] = [];
+    if (maxDuration > 0) {
+      const arch = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.1, 1.18), postMat);
+      arch.position.set(0, 0.84, 0);
+      group.add(arch);
+
+      const pipCount = Math.min(6, maxDuration);
+      const pipGeo = new THREE.BoxGeometry(0.18, 0.055, 0.1);
+      for (let i = 0; i < pipCount; i++) {
+        const pipMat = new THREE.MeshStandardMaterial({
+          color: 0x475569,
+          emissive: 0xd97706,
+          emissiveIntensity: 0,
+        });
+        const pip = new THREE.Mesh(pipGeo, pipMat);
+        const zSpan = 0.78;
+        pip.position.set(0, 0.91, -zSpan / 2 + (i / Math.max(1, pipCount - 1)) * zSpan);
+        group.add(pip);
+        timerPips.push(pip);
+      }
     }
 
     const barrierGroup = new THREE.Group();
@@ -845,7 +1193,13 @@ export class DroneScene {
 
     group.add(barrierGroup);
     this.arenaGroup.add(group);
-    this.gateMap.set(posKey(gx, gy), { key: posKey(gx, gy), barrierGroup, targetY: 0 });
+    this.gateMap.set(posKey(gx, gy), {
+      key: posKey(gx, gy),
+      barrierGroup,
+      targetY: 0,
+      timerPips,
+      maxDuration,
+    });
   }
 
   private buildLaserProp(id: string, gx: number, gy: number, axis: 'h' | 'v'): void {
@@ -861,7 +1215,9 @@ export class DroneScene {
     });
     const towerGeo = new THREE.CylinderGeometry(0.08, 0.11, 0.72, 8);
     const ledGeo = new THREE.SphereGeometry(0.065, 10, 10);
+    const prismGeo = new THREE.OctahedronGeometry(0.075, 0);
     const emitterMats: THREE.MeshStandardMaterial[] = [];
+    const statusPrisms: THREE.Mesh[] = [];
 
     for (const side of [-1, 1]) {
       const tower = new THREE.Mesh(towerGeo, emitterPostMat);
@@ -878,6 +1234,12 @@ export class DroneScene {
       led.position.set(0, 0.58, side * 0.48);
       group.add(led);
       emitterMats.push(ledMat);
+
+      // Top status crystal (changes scale/shape by state: tall=ON, mid=WARN, flat=OFF)
+      const prism = new THREE.Mesh(prismGeo, ledMat);
+      prism.position.set(0, 0.79, side * 0.54);
+      group.add(prism);
+      statusPrisms.push(prism);
     }
 
     const beamCore = new THREE.Mesh(
@@ -901,18 +1263,35 @@ export class DroneScene {
     beamGlow.position.y = 0.58;
     group.add(beamGlow);
 
+    // Warning telegraph dashed segments when `warningNext` is true (next turn fires!)
+    const warningDashes = new THREE.Group();
+    const dashGeo = new THREE.CylinderGeometry(0.028, 0.028, 0.14, 6);
+    const dashMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    });
+    for (const zOff of [-0.36, -0.12, 0.12, 0.36]) {
+      const dash = new THREE.Mesh(dashGeo, dashMat);
+      dash.rotation.x = Math.PI / 2;
+      dash.position.set(0, 0.58, zOff);
+      warningDashes.add(dash);
+    }
+    warningDashes.visible = false;
+    group.add(warningDashes);
+
     this.arenaGroup.add(group);
-    this.laserMap.set(id, { id, beamCore, beamGlow, emitterMats });
+    this.laserMap.set(id, { id, beamCore, beamGlow, warningDashes, emitterMats, statusPrisms });
   }
 
-  /**
-   * Builds distinct, immediately recognizable 3D cargo per world theme:
-   * - lab: Armored energy core cube
-   * - logistics: Strapped cardboard shipping parcel with label
-   * - rescue: White medical kit with 3D red cross emblem & handle
-   * - eco: Pressurized aqua/bio tank canister
-   */
-  private buildPackageProp(id: string, gx: number, gy: number, color: 'amber' | 'cyan'): void {
+  private buildPackageProp(
+    id: string,
+    gx: number,
+    gy: number,
+    color: 'amber' | 'cyan',
+    weight: PackageWeight
+  ): void {
     const pal = this.activeTheme.palette;
     const pos = this.gridToWorld(gx, gy);
     const group = new THREE.Group();
@@ -922,7 +1301,6 @@ export class DroneScene {
     let accentMat: THREE.MeshStandardMaterial;
 
     if (pal.cargoStyle === 'parcel') {
-      // Cardboard shipping box with crossed packing straps + white shipping label
       const boxMat = new THREE.MeshStandardMaterial({
         color: baseHex,
         roughness: 0.8,
@@ -947,7 +1325,6 @@ export class DroneScene {
       label.position.set(0.11, 0.195, 0.09);
       group.add(label);
     } else if (pal.cargoStyle === 'medkit') {
-      // Crisp white rescue medical case with 3D red cross on top and sides
       const caseMat = new THREE.MeshStandardMaterial({
         color: 0xf8fafc,
         roughness: 0.32,
@@ -963,18 +1340,15 @@ export class DroneScene {
       body.castShadow = true;
       group.add(body);
 
-      // Raised 3D Red Cross on top
       const crossA = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.03, 0.08), accentMat);
       crossA.position.y = 0.17;
       const crossB = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.03, 0.24), accentMat);
       crossB.position.y = 0.17;
       group.add(crossA, crossB);
 
-      // Red trim belt around case
       const trim = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.05, 0.44), accentMat);
       group.add(trim);
     } else if (pal.cargoStyle === 'canister') {
-      // Pressurized cylindrical water / eco-seed canister in metal frame
       accentMat = new THREE.MeshStandardMaterial({
         color: baseHex,
         emissive: baseHex,
@@ -997,7 +1371,6 @@ export class DroneScene {
       capBot.position.y = -0.19;
       group.add(capTop, capBot);
     } else {
-      // Lab armored energy core cube
       const frameMat = new THREE.MeshStandardMaterial({
         color: 0x2c3440,
         metalness: 0.55,
@@ -1021,8 +1394,104 @@ export class DroneScene {
       group.add(core1, core2, topCap);
     }
 
+    // Distinct non-color 3D silhouettes for Heavy (2x battery) & Fragile (breakable) packages
+    if (weight === 'heavy') {
+      const ironMat = new THREE.MeshStandardMaterial({
+        color: 0x1e242b,
+        metalness: 0.85,
+        roughness: 0.28,
+      });
+      const clamp1 = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.08, 0.52), ironMat);
+      clamp1.position.y = -0.15;
+      const clamp2 = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.08, 0.52), ironMat);
+      clamp2.position.y = 0.15;
+      const weightCap = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 0.09, 6), ironMat);
+      weightCap.position.y = 0.23;
+      group.add(clamp1, clamp2, weightCap);
+    } else if (weight === 'fragile') {
+      const glassMat = new THREE.MeshStandardMaterial({
+        color: 0xe0f2fe,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.35,
+        transparent: true,
+        opacity: 0.32,
+        roughness: 0.1,
+        metalness: 0.1,
+      });
+      const shell = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.46, 0.52), glassMat);
+      const crystal = new THREE.Mesh(
+        new THREE.OctahedronGeometry(0.09, 0),
+        new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          emissive: 0x38bdf8,
+          emissiveIntensity: 0.75,
+        })
+      );
+      crystal.position.y = 0.3;
+      group.add(shell, crystal);
+    }
+
     this.arenaGroup.add(group);
-    this.packageMap.set(id, { id, group, accentMat, baseColor: baseHex });
+    this.packageMap.set(id, { id, group, accentMat, baseColor: baseHex, weight });
+  }
+
+  // --- Ghost Run & Next-Tile Telemetry ---
+
+  setGhostTrace(trace: GhostStep[], enabled: boolean): void {
+    this.ghostTrace = trace;
+    this.ghostEnabled = enabled;
+    this.updateGhostForTurn(this.lastSnapshot?.turn ?? 0);
+  }
+
+  private updateGhostForTurn(turn: number): void {
+    if (!this.ghostEnabled || this.ghostTrace.length === 0) {
+      this.ghostGroup.visible = false;
+      return;
+    }
+    // Find latest ghost step at or before `turn`
+    let chosen = this.ghostTrace[0];
+    for (const step of this.ghostTrace) {
+      if (step.turn <= turn) chosen = step;
+      else break;
+    }
+    const wp = this.gridToWorld(chosen.x, chosen.y);
+    this.ghostGroup.visible = true;
+    this.ghostGroup.position.set(wp.x, 0, wp.z);
+    this.ghostGroup.rotation.y = dirToYaw(chosen.dir);
+  }
+
+  private updateNextTileIndicator(snap: WorldSnapshot): void {
+    if (!this.level) {
+      this.nextTileGroup.visible = false;
+      return;
+    }
+    const delta = DIR_DELTAS[snap.droneDir];
+    const tx = snap.droneX + delta.dx;
+    const ty = snap.droneY + delta.dy;
+    const inBounds = tx >= 0 && tx < this.level.width && ty >= 0 && ty < this.level.height;
+    if (!inBounds || snap.sensors.atGoal) {
+      this.nextTileGroup.visible = false;
+      return;
+    }
+
+    const wp = this.gridToWorld(tx, ty);
+    this.nextTileGroup.position.set(wp.x, 0, wp.z);
+    this.nextTileGroup.visible = true;
+
+    const laserAheadObj = snap.lasers.find((l) => l.x === tx && l.y === ty);
+    const blocked = !snap.sensors.frontClear || Boolean(laserAheadObj?.active);
+    const warnLaser = Boolean(laserAheadObj?.warningNext && !laserAheadObj.active);
+
+    if (blocked) {
+      this.nextTileBracketMat.color.setHex(0xc42828);
+      this.nextTileCrossGroup.visible = true;
+    } else if (warnLaser) {
+      this.nextTileBracketMat.color.setHex(0xd97706);
+      this.nextTileCrossGroup.visible = false;
+    } else {
+      this.nextTileBracketMat.color.setHex(0x1f7a4c);
+      this.nextTileCrossGroup.visible = false;
+    }
   }
 
   // --- World Snapshot Synchronization ---
@@ -1031,7 +1500,7 @@ export class DroneScene {
     this.lastSnapshot = snap;
     const wPos = this.gridToWorld(snap.droneX, snap.droneY);
     this.drone.root.position.set(wPos.x, 0, wPos.z);
-    this.drone.body.position.set(0, 0.68, 0);
+    this.drone.body.position.set(0, snap.rthTriggered ? 0.28 : 0.68, 0);
     this.drone.body.rotation.set(0, dirToYaw(snap.droneDir), 0);
     this.currentYaw = dirToYaw(snap.droneDir);
     this.drone.setStatusColor(this.activeTheme.droneLivery.trim, 0.75);
@@ -1045,11 +1514,14 @@ export class DroneScene {
     this.lastSnapshot = snap;
     const pal = this.activeTheme.palette;
 
+    // Lasers (active solid beam vs warningNext dashed telegraph vs safe)
     for (const l of snap.lasers) {
       const vis = this.laserMap.get(l.id);
       if (!vis) continue;
       vis.beamCore.visible = l.active;
       vis.beamGlow.visible = l.active;
+      vis.warningDashes.visible = !l.active && l.warningNext;
+
       for (const m of vis.emitterMats) {
         if (l.active) {
           m.color.setHex(0xc42828);
@@ -1058,15 +1530,21 @@ export class DroneScene {
         } else if (l.warningNext) {
           m.color.setHex(0xd97706);
           m.emissive.setHex(0xd97706);
-          m.emissiveIntensity = 1.0;
+          m.emissiveIntensity = 1.15;
         } else {
           m.color.setHex(0x64748b);
           m.emissive.setHex(0x1f7a4c);
           m.emissiveIntensity = 0.35;
         }
       }
+      for (const p of vis.statusPrisms) {
+        if (l.active) p.scale.set(1.2, 1.8, 1.2);
+        else if (l.warningNext) p.scale.set(1.3, 0.9, 1.3);
+        else p.scale.set(0.85, 0.4, 0.85);
+      }
     }
 
+    // Switches
     const activeSet = new Set(snap.activatedSwitches);
     for (const [key, sw] of this.switchMap) {
       const on = activeSet.has(key);
@@ -1075,6 +1553,7 @@ export class DroneScene {
       sw.buttonMat.emissive.setHex(on ? 0x1f7a4c : pal.conduit);
     }
 
+    // Gates + Timed Gate Countdown Pips
     const openSet = new Set(snap.openGates);
     for (const [key, gate] of this.gateMap) {
       gate.targetY = openSet.has(key) ? -0.82 : 0;
@@ -1082,8 +1561,49 @@ export class DroneScene {
         gate.barrierGroup.position.y = gate.targetY;
         gate.barrierGroup.visible = !openSet.has(key);
       }
+      if (gate.timerPips.length > 0) {
+        const rem = snap.gateTimers[key] ?? 0;
+        const litCount = gate.maxDuration > 0 ? Math.ceil((rem / gate.maxDuration) * gate.timerPips.length) : 0;
+        gate.timerPips.forEach((pip, idx) => {
+          const mat = pip.material as THREE.MeshStandardMaterial;
+          if (idx < litCount) {
+            const urgent = rem <= 2;
+            mat.color.setHex(urgent ? 0xc42828 : 0x1f7a4c);
+            mat.emissive.setHex(urgent ? 0xc42828 : 0x1f7a4c);
+            mat.emissiveIntensity = 1.1;
+          } else {
+            mat.color.setHex(0x3f4752);
+            mat.emissive.setHex(0x000000);
+            mat.emissiveIntensity = 0;
+          }
+        });
+      }
     }
 
+    // Scan Zones
+    const scannedSet = new Set(snap.scannedZones);
+    for (const [key, sz] of this.scanZoneMap) {
+      const done = scannedSet.has(key);
+      sz.scanned = done;
+      if (done) {
+        sz.ringMat.color.setHex(0x1f7a4c);
+        sz.ringMat.emissive.setHex(0x1f7a4c);
+        sz.ringMat.emissiveIntensity = 0.5;
+        sz.coreMat.color.setHex(0x4ade80);
+        sz.coreMat.emissive.setHex(0x1f7a4c);
+        sz.ring.position.y = 0.08;
+        sz.core.visible = false;
+      } else {
+        sz.ringMat.color.setHex(0x0d9488);
+        sz.ringMat.emissive.setHex(0x0d9488);
+        sz.ringMat.emissiveIntensity = 0.85;
+        sz.coreMat.color.setHex(0x2dd4bf);
+        sz.coreMat.emissive.setHex(0x0d9488);
+        sz.core.visible = true;
+      }
+    }
+
+    // Packages
     for (const pkg of snap.packages) {
       const vis = this.packageMap.get(pkg.id);
       if (!vis) continue;
@@ -1094,6 +1614,7 @@ export class DroneScene {
           this.drone.cargoMount.add(vis.group);
           vis.group.position.set(0, 0, 0);
           vis.group.scale.setScalar(0.84);
+          vis.group.rotation.set(0, 0, 0);
         }
       } else {
         if (this.carriedPackageId === pkg.id) {
@@ -1105,9 +1626,14 @@ export class DroneScene {
         const wp = this.gridToWorld(pkg.x, pkg.y);
         vis.group.position.set(wp.x, pkg.delivered ? 0.2 : 0.3, wp.z);
         vis.group.scale.setScalar(1);
+        vis.group.rotation.z = pkg.damaged ? 0.42 : 0;
       }
 
-      if (pkg.delivered) {
+      if (pkg.damaged) {
+        vis.accentMat.color.setHex(0x7f1d1d);
+        vis.accentMat.emissive.setHex(0xc42828);
+        vis.accentMat.emissiveIntensity = 0.4;
+      } else if (pkg.delivered) {
         vis.accentMat.color.setHex(0x1f7a4c);
         vis.accentMat.emissive.setHex(0x1f7a4c);
         vis.accentMat.emissiveIntensity = 0.6;
@@ -1126,6 +1652,7 @@ export class DroneScene {
       }
     }
 
+    // Fog of War
     if (this.level?.fogOfWar) {
       const revSet = new Set(snap.revealed);
       for (const [key, mesh] of this.fogMap) {
@@ -1138,15 +1665,57 @@ export class DroneScene {
         }
       }
     }
+
+    this.updateNextTileIndicator(snap);
+    this.updateGhostForTurn(snap.turn);
   }
 
   // --- Camera & Playback Controls ---
+
+  getCameraMode(): CameraMode {
+    return this.cameraMode;
+  }
+
+  setCameraMode(mode: CameraMode): void {
+    this.cameraMode = mode;
+    this.userAdjustedCamera = false;
+    this.computeFitCamera();
+
+    if (mode === 'orbit') {
+      this.controls.enabled = true;
+      this.controls.minPolarAngle = Math.PI * 0.14;
+      this.controls.maxPolarAngle = Math.PI * 0.42;
+      this.cameraResetAnim = {
+        t: 0,
+        startPos: this.camera.position.clone(),
+        startTarget: this.controls.target.clone(),
+        endPos: this.homeCamPos.clone(),
+        endTarget: this.homeTarget.clone(),
+      };
+    } else if (mode === 'topdown') {
+      this.controls.enabled = true;
+      this.controls.minPolarAngle = 0.02;
+      this.controls.maxPolarAngle = Math.PI * 0.22;
+      this.cameraResetAnim = {
+        t: 0,
+        startPos: this.camera.position.clone(),
+        startTarget: this.controls.target.clone(),
+        endPos: this.topDownCamPos.clone(),
+        endTarget: new THREE.Vector3(0, 0, 0),
+      };
+    } else {
+      // 'follow' or 'fpv' — smoothly driven in animate()
+      this.controls.enabled = false;
+      this.cameraResetAnim = null;
+    }
+  }
 
   setSpeed(mult: number): void {
     this.speed = mult;
   }
 
   zoomBy(factor: number): void {
+    if (this.cameraMode === 'follow' || this.cameraMode === 'fpv') return;
     this.userAdjustedCamera = true;
     const offset = this.camera.position.clone().sub(this.controls.target);
     const nextLen = THREE.MathUtils.clamp(
@@ -1160,19 +1729,14 @@ export class DroneScene {
   }
 
   resetCamera(): void {
-    this.userAdjustedCamera = false;
-    this.computeFitCamera();
-    this.cameraResetAnim = {
-      t: 0,
-      startPos: this.camera.position.clone(),
-      startTarget: this.controls.target.clone(),
-    };
+    this.setCameraMode(this.cameraMode === 'topdown' ? 'topdown' : 'orbit');
   }
 
   playEvents(events: SimEvent[], initialSnapshot: WorldSnapshot, stepOnce = false): void {
     this.stopPlayback();
     this.disposeGroup(this.trailGroup);
     this.victoryMode = false;
+    this.initialSnapshot = initialSnapshot;
     this.applySnapshotImmediate(initialSnapshot);
 
     this.events = events;
@@ -1206,6 +1770,52 @@ export class DroneScene {
     }
   }
 
+  /**
+   * Instant timeline seek: jumps cleanly to any event index (-1 = initial state, 0..N-1 = event).
+   * Rebuilds color-coded flight trail up to `idx` and positions drone + ghost + camera immediately.
+   */
+  seekToIndex(idx: number, events?: SimEvent[], initialSnapshot?: WorldSnapshot): void {
+    if (events) this.events = events;
+    if (initialSnapshot) this.initialSnapshot = initialSnapshot;
+    this.isPlaying = false;
+    this.stepOnceMode = false;
+    this.activeEvent = null;
+
+    const clamped = Math.max(-1, Math.min(this.events.length - 1, idx));
+    this.eventIdx = clamped;
+    this.disposeGroup(this.trailGroup);
+
+    // Rebuild color-coded trail up to clamped index
+    for (let i = 0; i <= clamped; i++) {
+      const ev = this.events[i];
+      if ((ev.type === 'move' || ev.type === 'wind_push') && ev.fromX !== undefined && ev.fromY !== undefined) {
+        const mode: 'normal' | 'cargo' | 'boost' =
+          ev.type === 'wind_push'
+            ? 'boost'
+            : ev.snapshot.carryingId !== null
+            ? 'cargo'
+            : 'normal';
+        this.addTrailNode(ev.fromX, ev.fromY, mode);
+      } else if (ev.type === 'charge') {
+        this.addTrailNode(ev.snapshot.droneX, ev.snapshot.droneY, 'boost');
+      }
+    }
+
+    const snap = clamped >= 0 ? this.events[clamped].snapshot : this.initialSnapshot;
+    if (snap) {
+      this.victoryMode = clamped >= 0 && this.events[clamped].type === 'victory';
+      this.applySnapshotImmediate(snap);
+    }
+  }
+
+  getCurrentEventIndex(): number {
+    return this.eventIdx;
+  }
+
+  getIsPlaying(): boolean {
+    return this.isPlaying;
+  }
+
   stopPlayback(): void {
     this.isPlaying = false;
     this.stepOnceMode = false;
@@ -1214,9 +1824,15 @@ export class DroneScene {
     this.eventIdx = -1;
   }
 
-  private addTrailNode(gx: number, gy: number): void {
+  private addTrailNode(gx: number, gy: number, style: 'normal' | 'cargo' | 'boost' = 'normal'): void {
     const wp = this.gridToWorld(gx, gy);
-    const dot = new THREE.Mesh(this.trailGeo, this.trailMat);
+    const mat =
+      style === 'cargo'
+        ? this.trailCargoMat
+        : style === 'boost'
+        ? this.trailBoostMat
+        : this.trailNormalMat;
+    const dot = new THREE.Mesh(this.trailGeo, mat);
     dot.position.set(wp.x, 0.018, wp.z);
     this.trailGroup.add(dot);
   }
@@ -1244,11 +1860,22 @@ export class DroneScene {
       case 'move': {
         this.eventDuration = 0.4;
         if (ev.fromX !== undefined && ev.fromY !== undefined) {
-          this.addTrailNode(ev.fromX, ev.fromY);
+          this.addTrailNode(ev.fromX, ev.fromY, ev.snapshot.carryingId ? 'cargo' : 'normal');
         }
         const target = this.gridToWorld(ev.toX ?? ev.snapshot.droneX, ev.toY ?? ev.snapshot.droneY);
         this.animEndPos.set(target.x, 0, target.z);
         this.drone.setStatusColor(this.activeTheme.droneLivery.optic, 0.9);
+        break;
+      }
+      case 'wind_push': {
+        this.eventDuration = 0.3;
+        if (ev.fromX !== undefined && ev.fromY !== undefined) {
+          this.addTrailNode(ev.fromX, ev.fromY, 'boost');
+        }
+        const target = this.gridToWorld(ev.toX ?? ev.snapshot.droneX, ev.toY ?? ev.snapshot.droneY);
+        this.animEndPos.set(target.x, 0, target.z);
+        this.drone.setStatusColor(0x1f7a4c, 1.15);
+        this.spawnSparks(this.drone.root.position.x, 0.55, this.drone.root.position.z, 0x1f7a4c, 10);
         break;
       }
       case 'turn': {
@@ -1261,6 +1888,14 @@ export class DroneScene {
       case 'drop': {
         this.eventDuration = 0.44;
         this.drone.setStatusColor(this.activeTheme.droneLivery.optic, 1.1);
+        this.spawnRing(
+          this.drone.root.position.x,
+          0.35,
+          this.drone.root.position.z,
+          ev.type === 'pickup' ? 0xd97706 : 0x1f7a4c,
+          1.1,
+          0.42
+        );
         break;
       }
       case 'activate': {
@@ -1269,8 +1904,17 @@ export class DroneScene {
         this.spawnRing(this.drone.root.position.x, 0.16, this.drone.root.position.z, 0x1f7a4c, 2.0, 0.55);
         break;
       }
+      case 'gate_close': {
+        this.eventDuration = 0.24;
+        if (ev.gatePos) {
+          const gp = this.gridToWorld(ev.gatePos.x, ev.gatePos.y);
+          this.spawnRing(gp.x, 0.25, gp.z, 0xc42828, 1.4, 0.45);
+        }
+        break;
+      }
       case 'charge': {
         this.eventDuration = 0.54;
+        this.addTrailNode(ev.snapshot.droneX, ev.snapshot.droneY, 'boost');
         this.drone.setStatusColor(0x1f7a4c, 1.3);
         for (let i = 0; i < 3; i++) {
           this.spawnRing(
@@ -1300,36 +1944,33 @@ export class DroneScene {
       }
       case 'scan': {
         this.eventDuration = 0.46;
-        this.drone.setStatusColor(this.activeTheme.droneLivery.optic, 1.3);
-        this.spawnRing(
-          this.drone.root.position.x,
-          0.52,
-          this.drone.root.position.z,
-          this.activeTheme.droneLivery.optic,
-          3.2,
-          0.6
-        );
+        this.drone.setStatusColor(0x0d9488, 1.35);
+        this.spawnRing(this.drone.root.position.x, 0.52, this.drone.root.position.z, 0x2dd4bf, 3.2, 0.6);
         break;
       }
       case 'crash':
+      case 'cargo_damaged':
       case 'laser_hit': {
         this.eventDuration = 0.52;
         const target = this.gridToWorld(ev.toX ?? ev.snapshot.droneX, ev.toY ?? ev.snapshot.droneY);
         this.animEndPos.lerpVectors(this.animStartPos, new THREE.Vector3(target.x, 0, target.z), 0.38);
         this.drone.setStatusColor(0xc42828, 1.8);
         this.shakeIntensity = 0.2;
+        const sparkHex =
+          ev.type === 'cargo_damaged' ? 0x38bdf8 : ev.type === 'laser_hit' ? 0xc42828 : 0xd64515;
         this.spawnSparks(
           (this.animStartPos.x + target.x) * 0.5,
           0.65,
           (this.animStartPos.z + target.z) * 0.5,
-          ev.type === 'laser_hit' ? 0xc42828 : 0xd64515,
-          16
+          sparkHex,
+          18
         );
         break;
       }
       case 'battery_empty': {
-        this.eventDuration = 0.5;
+        this.eventDuration = 0.58;
         this.drone.setStatusColor(0xc42828, 0.9);
+        this.spawnRing(this.drone.root.position.x, 0.14, this.drone.root.position.z, 0xd97706, 1.8, 0.58);
         break;
       }
       case 'victory': {
@@ -1359,9 +2000,9 @@ export class DroneScene {
     const ev = this.activeEvent;
     if (!ev) return;
 
-    if (ev.type === 'move') {
+    if (ev.type === 'move' || ev.type === 'wind_push') {
       this.drone.root.position.copy(this.animEndPos);
-    } else if (ev.type === 'crash' || ev.type === 'laser_hit') {
+    } else if (ev.type === 'crash' || ev.type === 'laser_hit' || ev.type === 'cargo_damaged') {
       this.drone.root.position.copy(this.animStartPos);
     } else if (ev.type === 'turn') {
       this.currentYaw = this.animEndYaw;
@@ -1400,6 +2041,14 @@ export class DroneScene {
         this.currentThrottle = 0.85;
         break;
       }
+      case 'wind_push': {
+        const eased = easeOutCubic(rawT);
+        this.drone.root.position.lerpVectors(this.animStartPos, this.animEndPos, eased);
+        roll = Math.sin(rawT * Math.PI) * 0.24;
+        alt = 0.72 + Math.sin(rawT * Math.PI) * 0.07;
+        this.currentThrottle = 0.92;
+        break;
+      }
       case 'turn': {
         const eased = easeOutCubic(rawT);
         const delta = shortestAngleDelta(this.animStartYaw, this.animEndYaw);
@@ -1412,7 +2061,7 @@ export class DroneScene {
       case 'drop': {
         const dip = Math.sin(rawT * Math.PI);
         alt = 0.68 - dip * 0.16;
-        this.drone.beamMat.opacity = dip * 0.36;
+        this.drone.beamMat.opacity = dip * 0.38;
         if (rawT >= 0.5) {
           this.syncEnvironmentFromSnapshot(ev.snapshot, false);
         }
@@ -1425,6 +2074,7 @@ export class DroneScene {
         break;
       }
       case 'crash':
+      case 'cargo_damaged':
       case 'laser_hit': {
         const lunge = rawT < 0.35 ? rawT / 0.35 : 1 - (rawT - 0.35) / 0.65;
         this.drone.root.position.lerpVectors(this.animStartPos, this.animEndPos, Math.max(0, lunge));
@@ -1522,9 +2172,31 @@ export class DroneScene {
       r.rotation.y += dt * 1.4;
     }
 
+    for (const sz of this.scanZoneMap.values()) {
+      if (!sz.scanned) {
+        sz.ring.rotation.z -= dt * 1.2;
+        sz.ring.position.y = 0.22 + Math.sin(this.elapsed * 3.1) * 0.05;
+        sz.core.rotation.y += dt * 2.1;
+        sz.core.position.y = 0.34 + Math.sin(this.elapsed * 3.1 + 1) * 0.04;
+      }
+    }
+
+    // Wind air-stream animation
+    for (const w of this.windVisuals) {
+      const spd = w.mode === 'push' ? 1.55 : 0.9;
+      for (const s of w.streaks) {
+        s.position.x += dt * spd;
+        if (s.position.x > 0.48) s.position.x = -0.48;
+      }
+    }
+
     const dzPulse = 1 + Math.sin(this.elapsed * 2.6) * 0.05;
     for (const m of this.dropzoneMarkers) {
       m.scale.set(dzPulse, dzPulse, 1);
+    }
+
+    if (this.nextTileGroup.visible) {
+      this.nextTileBracketMat.opacity = 0.58 + Math.sin(this.elapsed * 5) * 0.22;
     }
 
     for (const vis of this.packageMap.values()) {
@@ -1553,6 +2225,12 @@ export class DroneScene {
       if (laser.beamGlow.visible) {
         const pulse = 0.45 + Math.sin(this.elapsed * 16) * 0.14;
         (laser.beamGlow.material as THREE.MeshBasicMaterial).opacity = pulse;
+      }
+      if (laser.warningDashes.visible) {
+        const blink = 0.35 + Math.abs(Math.sin(this.elapsed * 9)) * 0.65;
+        laser.warningDashes.children.forEach((child) => {
+          ((child as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = blink;
+        });
       }
     }
 
@@ -1593,8 +2271,75 @@ export class DroneScene {
     }
   }
 
+  private updateCameraMode(dt: number): void {
+    const smooth = Math.min(1, dt * 7.5);
+    const droneWorld = this.drone.root.position;
+    const fwdX = -Math.sin(this.currentYaw);
+    const fwdZ = -Math.cos(this.currentYaw);
+
+    if (this.cameraMode === 'follow') {
+      const desiredPos = new THREE.Vector3(
+        droneWorld.x - fwdX * 3.2,
+        2.65,
+        droneWorld.z - fwdZ * 3.2
+      );
+      const desiredTarget = new THREE.Vector3(
+        droneWorld.x + fwdX * 1.1,
+        0.55,
+        droneWorld.z + fwdZ * 1.1
+      );
+      this.camera.position.lerp(desiredPos, smooth);
+      this.controls.target.lerp(desiredTarget, smooth);
+      this.camera.lookAt(this.controls.target);
+      return;
+    }
+
+    if (this.cameraMode === 'fpv') {
+      const alt = this.drone.body.position.y;
+      const desiredPos = new THREE.Vector3(
+        droneWorld.x + fwdX * 0.38,
+        alt + 0.08,
+        droneWorld.z + fwdZ * 0.38
+      );
+      const desiredTarget = new THREE.Vector3(
+        droneWorld.x + fwdX * 3.6,
+        Math.max(0.25, alt - 0.16),
+        droneWorld.z + fwdZ * 3.6
+      );
+      this.camera.position.lerp(desiredPos, Math.min(1, dt * 11));
+      this.controls.target.lerp(desiredTarget, Math.min(1, dt * 11));
+      this.camera.lookAt(this.controls.target);
+      return;
+    }
+
+    // Orbit or Top-Down with OrbitControls
+    if (this.cameraResetAnim) {
+      this.cameraResetAnim.t = Math.min(1, this.cameraResetAnim.t + dt * 2.8);
+      const e = easeInOutCubic(this.cameraResetAnim.t);
+      this.camera.position.lerpVectors(this.cameraResetAnim.startPos, this.cameraResetAnim.endPos, e);
+      this.controls.target.lerpVectors(this.cameraResetAnim.startTarget, this.cameraResetAnim.endTarget, e);
+      if (this.cameraResetAnim.t >= 1) {
+        this.cameraResetAnim = null;
+      }
+    }
+
+    const baseTarget = this.cameraMode === 'topdown' ? new THREE.Vector3(0, 0, 0) : this.homeTarget;
+    if (this.shakeIntensity > 0.002) {
+      this.controls.target.set(
+        baseTarget.x + (Math.random() - 0.5) * this.shakeIntensity,
+        baseTarget.y + (Math.random() - 0.5) * this.shakeIntensity * 0.5,
+        baseTarget.z + (Math.random() - 0.5) * this.shakeIntensity
+      );
+      this.shakeIntensity *= Math.pow(0.06, dt);
+    } else if (!this.cameraResetAnim) {
+      this.controls.target.lerp(baseTarget, Math.min(1, dt * 8));
+    }
+
+    this.controls.update();
+  }
+
   private animate = (): void => {
-    if (this.pausedForHiddenTab) return;
+    if (this.pausedForHiddenTab || this.contextLost) return;
     this.rafId = requestAnimationFrame(this.animate);
     const dt = Math.min(0.05, this.clock.getDelta());
     this.elapsed += dt;
@@ -1607,7 +2352,7 @@ export class DroneScene {
       const bob = (this.drone.body.userData.hoverOffset as number) ?? 0;
       const microRoll = (this.drone.body.userData.microRoll as number) ?? 0;
       const microPitch = (this.drone.body.userData.microPitch as number) ?? 0;
-      const baseAlt = this.victoryMode ? 0.94 : 0.68;
+      const baseAlt = this.lastSnapshot?.rthTriggered ? 0.28 : this.victoryMode ? 0.94 : 0.68;
       this.drone.body.position.y += (baseAlt + bob - this.drone.body.position.y) * Math.min(1, dt * 8);
       this.drone.body.rotation.order = 'YXZ';
       this.drone.body.rotation.x += (microPitch - this.drone.body.rotation.x) * Math.min(1, dt * 8);
@@ -1619,29 +2364,7 @@ export class DroneScene {
     }
 
     this.updateFX(dt);
-
-    if (this.cameraResetAnim) {
-      this.cameraResetAnim.t = Math.min(1, this.cameraResetAnim.t + dt * 2.6);
-      const e = easeInOutCubic(this.cameraResetAnim.t);
-      this.camera.position.lerpVectors(this.cameraResetAnim.startPos, this.homeCamPos, e);
-      this.controls.target.lerpVectors(this.cameraResetAnim.startTarget, this.homeTarget, e);
-      if (this.cameraResetAnim.t >= 1) {
-        this.cameraResetAnim = null;
-      }
-    }
-
-    if (this.shakeIntensity > 0.002) {
-      this.controls.target.set(
-        this.homeTarget.x + (Math.random() - 0.5) * this.shakeIntensity,
-        this.homeTarget.y + (Math.random() - 0.5) * this.shakeIntensity * 0.5,
-        this.homeTarget.z + (Math.random() - 0.5) * this.shakeIntensity
-      );
-      this.shakeIntensity *= Math.pow(0.06, dt);
-    } else if (!this.cameraResetAnim) {
-      this.controls.target.lerp(this.homeTarget, Math.min(1, dt * 8));
-    }
-
-    this.controls.update();
+    this.updateCameraMode(dt);
     this.renderer.render(this.scene, this.camera);
   };
 
@@ -1654,9 +2377,9 @@ export class DroneScene {
 
     if (this.level) {
       this.computeFitCamera();
-      if (!this.userAdjustedCamera) {
-        this.camera.position.copy(this.homeCamPos);
-        this.controls.target.copy(this.homeTarget);
+      if (!this.userAdjustedCamera && (this.cameraMode === 'orbit' || this.cameraMode === 'topdown')) {
+        this.camera.position.copy(this.cameraMode === 'topdown' ? this.topDownCamPos : this.homeCamPos);
+        this.controls.target.copy(this.cameraMode === 'topdown' ? new THREE.Vector3(0, 0, 0) : this.homeTarget);
         this.controls.update();
       }
     }
@@ -1665,11 +2388,20 @@ export class DroneScene {
   dispose(): void {
     cancelAnimationFrame(this.rafId);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.resizeObserver.disconnect();
     this.disposeGroup(this.arenaGroup, false);
     this.disposeGroup(this.trailGroup, false);
     this.disposeGroup(this.fxGroup, false);
-    this.trailMat.dispose();
+    this.disposeGroup(this.ghostGroup, false);
+    this.disposeGroup(this.nextTileGroup, false);
+    this.trailNormalMat.dispose();
+    this.trailCargoMat.dispose();
+    this.trailBoostMat.dispose();
+    this.scanBadgeTex.dispose();
+    this.windPushTex.dispose();
+    this.windDrainTex.dispose();
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

@@ -5,6 +5,8 @@ import { applyCompletion, CompletionMatch, getCompletions } from '../lang/autoco
 export interface CodeEditorCallbacks {
   onChange?: (code: string) => void;
   onRunShortcut?: () => void;
+  onStepForward?: () => void;
+  onStepBackward?: () => void;
 }
 
 const LINE_HEIGHT_PX = 22;
@@ -124,6 +126,18 @@ export class CodeEditor {
         e.preventDefault();
         this.closeAutocomplete();
         this.callbacks.onRunShortcut?.();
+        return;
+      }
+
+      // F10 = step forward, Shift+F10 = step backward
+      if (e.key === 'F10') {
+        e.preventDefault();
+        this.closeAutocomplete();
+        if (e.shiftKey) {
+          this.callbacks.onStepBackward?.();
+        } else {
+          this.callbacks.onStepForward?.();
+        }
         return;
       }
 
@@ -408,6 +422,24 @@ export class CodeEditor {
     if (this.activeLine === line) return;
     this.activeLine = line;
     this.syncLineStates();
+    if (line !== null) {
+      this.scrollToLine(line);
+    }
+  }
+
+  private scrollToLine(line: number): void {
+    const lineTop = PAD_TOP_PX + (line - 1) * LINE_HEIGHT_PX;
+    const lineBottom = lineTop + LINE_HEIGHT_PX;
+    const viewTop = this.textarea.scrollTop;
+    const viewH = this.textarea.clientHeight;
+    if (viewH <= 0) return;
+
+    if (lineTop < viewTop + 16 || lineBottom > viewTop + viewH - 16) {
+      const nextTop = Math.max(0, Math.round(lineTop - viewH * 0.4));
+      this.textarea.scrollTop = nextTop;
+      this.highlightEl.scrollTop = nextTop;
+      this.gutterEl.scrollTop = nextTop;
+    }
   }
 
   setErrorLine(line: number | null): void {

@@ -307,6 +307,17 @@ export class SoundEngine {
     this.playAirBurst(0.028, 1600, 900, 0.05);
   }
 
+  playLaserWarning(): void {
+    if (!this.enabled) return;
+    this.playTone(860, 980, 0.055, 'triangle', 0.08);
+  }
+
+  playLowBatteryWarning(): void {
+    if (!this.enabled) return;
+    this.playTone(1480, 1480, 0.045, 'square', 0.06, 0);
+    this.playTone(1480, 1480, 0.045, 'square', 0.06, 0.08);
+  }
+
   playEvent(type: SimEventType): void {
     if (!this.enabled) return;
     // Reference propWashSource cleanly to keep graph active
@@ -317,6 +328,12 @@ export class SoundEngine {
         // Authentic quadcopter forward pitch thrust + brief air whoosh
         this.surgeRotors(1.3, 1080, 0.22, false);
         this.playAirBurst(0.18, 520, 980, 0.09);
+        break;
+
+      case 'wind_push':
+        // Strong aerodynamic crosswind gust whoosh
+        this.surgeRotors(1.38, 1340, 0.24, true);
+        this.playAirBurst(0.28, 360, 1420, 0.17);
         break;
 
       case 'turn':
@@ -346,6 +363,12 @@ export class SoundEngine {
         this.playTone(880, 1180, 0.07, 'sine', 0.11, 0.16);
         break;
 
+      case 'gate_close':
+        // Heavy timed gate lock slam
+        this.playTone(290, 88, 0.22, 'sawtooth', 0.14);
+        this.playTone(640, 420, 0.06, 'square', 0.08, 0.05);
+        break;
+
       case 'charge':
         // Inductive power-coil resonance sweep + telemetry full pip
         this.playTone(180, 540, 0.34, 'sine', 0.13);
@@ -363,6 +386,14 @@ export class SoundEngine {
         // Optical LiDAR laser sweep chirp + echo return
         this.playTone(1650, 2450, 0.11, 'sine', 0.11);
         this.playTone(2100, 1480, 0.12, 'sine', 0.07, 0.11);
+        break;
+
+      case 'cargo_damaged':
+        // Crisp glass/ceramic shatter + rotor halt
+        this.stopRotor();
+        this.playAirBurst(0.18, 3600, 1100, 0.24);
+        this.playTone(2400, 820, 0.14, 'triangle', 0.15);
+        this.playTone(1750, 540, 0.16, 'sawtooth', 0.12, 0.04);
         break;
 
       case 'crash':

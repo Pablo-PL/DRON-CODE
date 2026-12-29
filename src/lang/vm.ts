@@ -18,10 +18,14 @@ interface VMNamespace {
 
 export class VMRuntimeError extends Error {
   line: number;
-  constructor(message: string, line: number) {
+  hint?: string;
+  limitExceeded?: boolean;
+  constructor(message: string, line: number, hint?: string, limitExceeded = false) {
     super(message);
     this.name = 'VMRuntimeError';
     this.line = line;
+    this.hint = hint;
+    this.limitExceeded = limitExceeded;
   }
 }
 
@@ -56,7 +60,6 @@ class Env {
       this.parent.assign(name, val);
       return;
     }
-    // Python / JS permissive declaration in current scope
     this.values.set(name, val);
   }
 
@@ -68,7 +71,30 @@ class Env {
   get(name: string, line: number): VMValue {
     if (this.values.has(name)) return this.values.get(name)!;
     if (this.parent) return this.parent.get(name, line);
-    throw new VMRuntimeError(`Nieznana zmienna lub funkcja: '${name}'.`, line);
+    throw new VMRuntimeError(
+      `Nieznana zmienna lub funkcja: '${name}'.`,
+      line,
+      'Sprawdź pisownię nazwy lub zadeklaruj zmienną przed jej użyciem.'
+    );
+  }
+
+  /** Captures user-defined variables from current lexical chain for live debugger display. */
+  snapshotVisible(): Record<string, string> {
+    const out: Record<string, string> = {};
+    const chain: Env[] = [];
+    let cur: Env | null = this;
+    while (cur) {
+      chain.push(cur);
+      cur = cur.parent;
+    }
+    for (let i = chain.length - 1; i >= 0; i--) {
+      for (const [k, v] of chain[i].values.entries()) {
+        if (k.startsWith('__')) continue;
+        if (v && typeof v === 'object' && !Array.isArray(v)) continue; // skip namespaces & funcs
+        out[k] = formatVal(v);
+      }
+    }
+    return out;
   }
 }
 
@@ -104,7 +130,7 @@ function formatPrintf(args: VMValue[]): string {
 }
 
 /**
- * Maps idiomatic Python, C, Java, and JS drone calls to canonical DroneSimulator commands.
+ * Unified canonical method mapping across Python, C, Java, JS, and backwards-compatible aliases.
  */
 function normalizeDroneMethod(raw: string): string | null {
   const cleaned = raw.replace(/^drone_/, '').replace(/_/g, '').toLowerCase();
@@ -146,11 +172,19 @@ function normalizeDroneMethod(raw: string): string | null {
     isoncharger: 'onCharger',
     onswitch: 'onSwitch',
     isonswitch: 'onSwitch',
+    onscanzone: 'onScanZone',
+    isonscanzone: 'onScanZone',
+    inwind: 'inWind',
+    isinwind: 'inWind',
     carrying: 'isCarrying',
     iscarrying: 'isCarrying',
     haspackage: 'isCarrying',
+    packagetype: 'packageType',
+    getpackagetype: 'packageType',
     battery: 'getBattery',
     getbattery: 'getBattery',
+    gatetimer: 'gateTimer',
+    getgatetimer: 'gateTimer',
     laserahead: 'laserAhead',
     islaserahead: 'laserAhead',
     x: 'getX',
@@ -163,27 +197,36 @@ function normalizeDroneMethod(raw: string): string | null {
   return map[cleaned] ?? null;
 }
 
+export interface VMConfig {
+  maxOps?: number;
+  maxCallDepth?: number;
+}
+
 export class DroneVM {
   private sim: DroneSimulator;
   private globalEnv: Env;
+  private activeEnv: Env;
   private ops = 0;
-  private readonly maxOps = 25000;
+  private readonly maxOps: number;
   private callDepth = 0;
-  private readonly maxCallDepth = 64;
+  private readonly maxCallDepth: number;
   private lastLine = 1;
 
-  constructor(sim: DroneSimulator) {
+  constructor(sim: DroneSimulator, cfg: VMConfig = {}) {
     this.sim = sim;
+    this.maxOps = cfg.maxOps ?? 25000;
+    this.maxCallDepth = cfg.maxCallDepth ?? 64;
     this.globalEnv = new Env(null);
-    // Built-in namespaces
+    this.activeEnv = this.globalEnv;
     this.globalEnv.define('drone', { __type: 'ns', name: 'drone' });
     this.globalEnv.define('console', { __type: 'ns', name: 'console' });
     this.globalEnv.define('System', { __type: 'ns', name: 'System' });
     this.globalEnv.define('Math', { __type: 'ns', name: 'Math' });
+
+    this.sim.setVariableProvider(() => this.activeEnv.snapshotVisible());
   }
 
   run(ast: ProgramAST): void {
-    // Hoist functions first (supports C/Java calling helpers declared below main)
     for (const stmt of ast.body) {
       if (stmt.kind === 'func_decl') {
         this.execStmt(stmt, this.globalEnv);
@@ -196,7 +239,6 @@ export class DroneVM {
       this.execStmt(stmt, this.globalEnv);
     }
 
-    // If program wrapped execution in main() or run() (standard in C/Java)
     if (!this.sim.isTerminated && ast.entryFunction && this.globalEnv.has(ast.entryFunction)) {
       const fn = this.globalEnv.get(ast.entryFunction, 1);
       if (fn && typeof fn === 'object' && !Array.isArray(fn) && fn.__type === 'func') {
@@ -207,13 +249,16 @@ export class DroneVM {
     this.sim.finalize(this.lastLine);
   }
 
-  private tick(line: number): void {
+  private tick(line: number, env: Env): void {
     this.lastLine = line;
+    this.activeEnv = env;
     this.ops++;
     if (this.ops > this.maxOps) {
       throw new VMRuntimeError(
-        'Przekroczono limit operacji (możliwa nieskończona pętla). Sprawdź warunek pętli!',
-        line
+        `Przekroczono limit ${this.maxOps} operacji VM (możliwa nieskończona pętla).`,
+        line,
+        'Upewnij się, że pętla while zmienia stan (np. wywołuje move() lub wait()), albo zwiększ limit w trybie Sandbox.',
+        true
       );
     }
   }
@@ -227,7 +272,7 @@ export class DroneVM {
 
   private execStmt(stmt: Stmt, env: Env): void {
     if (this.sim.isTerminated) return;
-    this.tick(stmt.line);
+    this.tick(stmt.line, env);
 
     switch (stmt.kind) {
       case 'var_decl': {
@@ -256,7 +301,7 @@ export class DroneVM {
       }
       case 'if': {
         for (const br of stmt.branches) {
-          this.tick(br.line);
+          this.tick(br.line, env);
           if (isTruthy(this.evalExpr(br.cond, env))) {
             this.execBlock(br.body, new Env(env));
             return;
@@ -269,7 +314,7 @@ export class DroneVM {
       }
       case 'while': {
         while (!this.sim.isTerminated) {
-          this.tick(stmt.line);
+          this.tick(stmt.line, env);
           if (!isTruthy(this.evalExpr(stmt.cond, env))) break;
           try {
             this.execBlock(stmt.body, new Env(env));
@@ -285,7 +330,7 @@ export class DroneVM {
         const loopEnv = new Env(env);
         if (stmt.init) this.execStmt(stmt.init, loopEnv);
         while (!this.sim.isTerminated) {
-          this.tick(stmt.line);
+          this.tick(stmt.line, loopEnv);
           if (stmt.cond && !isTruthy(this.evalExpr(stmt.cond, loopEnv))) break;
           try {
             this.execBlock(stmt.body, new Env(loopEnv));
@@ -304,11 +349,14 @@ export class DroneVM {
       case 'for_in': {
         const iter = this.evalExpr(stmt.iterable, env);
         if (!Array.isArray(iter)) {
-          throw new VMRuntimeError("Pętla 'for ... in' wymaga zakresu range(...) lub listy.", stmt.line);
+          throw new VMRuntimeError(
+            "Pętla 'for ... in' wymaga zakresu range(...) lub listy.",
+            stmt.line
+          );
         }
         for (const item of iter) {
           if (this.sim.isTerminated) break;
-          this.tick(stmt.line);
+          this.tick(stmt.line, env);
           const loopEnv = new Env(env);
           loopEnv.define(stmt.varName, item);
           try {
@@ -345,12 +393,19 @@ export class DroneVM {
 
   private invokeUserFunc(fn: VMFunc, args: VMValue[], line: number): VMValue {
     if (this.callDepth >= this.maxCallDepth) {
-      throw new VMRuntimeError('Przekroczono maksymalną głębokość rekurencji!', line);
+      throw new VMRuntimeError(
+        `Przekroczono maksymalną głębokość wywołań (${this.maxCallDepth})!`,
+        line,
+        'Sprawdź warunek bazowy rekurencji w swojej funkcji.',
+        true
+      );
     }
     const local = new Env(fn.closure);
     fn.params.forEach((p, idx) => {
       local.define(p, args[idx] ?? null);
     });
+    const prevEnv = this.activeEnv;
+    this.activeEnv = local;
     this.callDepth++;
     try {
       this.execBlock(fn.body, local);
@@ -362,6 +417,7 @@ export class DroneVM {
       throw sig;
     } finally {
       this.callDepth--;
+      this.activeEnv = prevEnv;
     }
   }
 
@@ -409,10 +465,18 @@ export class DroneVM {
         return this.sim.onCharger();
       case 'onSwitch':
         return this.sim.onSwitch();
+      case 'onScanZone':
+        return this.sim.onScanZone();
+      case 'inWind':
+        return this.sim.inWind();
       case 'isCarrying':
         return this.sim.isCarrying();
+      case 'packageType':
+        return this.sim.getPackageType();
       case 'getBattery':
         return this.sim.getBattery();
+      case 'gateTimer':
+        return this.sim.getGateTimer();
       case 'laserAhead':
         return this.sim.laserAhead();
       case 'getX':
@@ -427,7 +491,7 @@ export class DroneVM {
   }
 
   private evalExpr(expr: Expr, env: Env): VMValue {
-    this.tick(expr.line);
+    this.tick(expr.line, env);
 
     switch (expr.kind) {
       case 'number':
@@ -471,7 +535,6 @@ export class DroneVM {
         return null;
       }
       case 'binary': {
-        // Short-circuit boolean ops
         if (expr.op === 'and') {
           const l = this.evalExpr(expr.left, env);
           return isTruthy(l) ? this.evalExpr(expr.right, env) : false;
@@ -524,7 +587,6 @@ export class DroneVM {
   }
 
   private evalCall(callee: Expr, argExprs: Expr[], env: Env, line: number): VMValue {
-    // Handle method calls like `drone.move()`, `console.log(...)`, `System.out.println(...)`, `arr.push(...)`
     if (callee.kind === 'member') {
       const obj = this.evalExpr(callee.object, env);
       const args = argExprs.map((a) => this.evalExpr(a, env));
@@ -533,11 +595,16 @@ export class DroneVM {
         if (obj.name === 'drone') {
           const canonical = normalizeDroneMethod(callee.property);
           if (canonical) return this.invokeDroneMethod(canonical, line);
-          throw new VMRuntimeError(`Dron nie posiada komendy '${callee.property}()'.`, line);
+          throw new VMRuntimeError(
+            `Dron nie posiada komendy '${callee.property}()'.`,
+            line,
+            'Wpisz drone. aby zobaczyć listę dostępnych akcji i czujników.'
+          );
         }
         if (
           (obj.name === 'console' && (callee.property === 'log' || callee.property === 'info')) ||
-          (obj.name === 'System.out' && (callee.property === 'println' || callee.property === 'print'))
+          (obj.name === 'System.out' &&
+            (callee.property === 'println' || callee.property === 'print'))
         ) {
           this.sim.log(line, args.map(formatVal).join(' '));
           return null;
@@ -563,12 +630,10 @@ export class DroneVM {
       throw new VMRuntimeError(`Nieznana metoda '${callee.property}()'.`, line);
     }
 
-    // Handle direct function calls: built-ins, C-style `drone_move()`, bare `move()`, or user functions
     if (callee.kind === 'ident') {
       const name = callee.name;
       const args = argExprs.map((a) => this.evalExpr(a, env));
 
-      // User-defined function takes precedence if declared
       if (env.has(name)) {
         const fn = env.get(name, line);
         if (fn && typeof fn === 'object' && !Array.isArray(fn) && fn.__type === 'func') {
@@ -576,7 +641,6 @@ export class DroneVM {
         }
       }
 
-      // Standard built-ins across Python / C / JS
       if (name === 'print') {
         this.sim.log(line, args.map(formatVal).join(' '));
         return null;
@@ -599,9 +663,9 @@ export class DroneVM {
         if (step === 0) throw new VMRuntimeError('Krok w range() nie może wynosić 0.', line);
         const out: number[] = [];
         if (step > 0) {
-          for (let i = start; i < stop && out.length < 2000; i += step) out.push(i);
+          for (let i = start; i < stop && out.length < 4000; i += step) out.push(i);
         } else {
-          for (let i = start; i > stop && out.length < 2000; i += step) out.push(i);
+          for (let i = start; i > stop && out.length < 4000; i += step) out.push(i);
         }
         return out;
       }
@@ -616,13 +680,16 @@ export class DroneVM {
       if (name === 'int') return Math.trunc(Number(args[0] ?? 0));
       if (name === 'str') return formatVal(args[0] ?? '');
 
-      // Canonical drone commands (supports C `drone_move()`, `front_clear()`, bare `move()`, etc.)
       const canonical = normalizeDroneMethod(name);
       if (canonical) {
         return this.invokeDroneMethod(canonical, line);
       }
 
-      throw new VMRuntimeError(`Nieznana funkcja: '${name}()'.`, line);
+      throw new VMRuntimeError(
+        `Nieznana funkcja: '${name}()'.`,
+        line,
+        'Sprawdź nazwę w zakładce Komendy lub użyj autouzupełniania (Ctrl+Space).'
+      );
     }
 
     throw new VMRuntimeError('Nie można wywołać tego wyrażenia jako funkcji.', line);

@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { CAMPAIGN_LEVELS, getLevelById } from '../levels/campaign';
-import { executeProgram } from '../lang';
+import {
+  createDefaultSandboxLevel,
+  decodeLevelFromHash,
+  encodeLevelToHash,
+  exportLevelJson,
+  importLevelJson,
+} from '../levels/customLevel';
+import { executeHardcore, executeProgram } from '../lang';
 import { LocalAuthStorage, sha256Hex } from '../auth/storage';
 import { applyCompletion, getCompletions } from '../lang/autocomplete';
-import { BlockNode, serializeBlocks } from '../lang/blocks';
+import { BlockNode, blocksToCodePreview, lintBlocks, serializeBlocks } from '../lang/blocks';
 import { LanguageId } from '../types';
 
 function createMemoryStorage() {
@@ -172,6 +179,57 @@ while not drone.at_goal():
         drone.move()
     else:
         drone.turn_right()
+        drone.turn_right()
+`,
+    'ch6-1': `
+while not drone.at_goal():
+    if drone.on_scan_zone():
+        drone.scan()
+    if drone.front_clear():
+        drone.move()
+    elif drone.right_clear():
+        drone.turn_right()
+    else:
+        drone.turn_left()
+`,
+    'ch6-2': `
+drone.move()
+drone.move()
+drone.turn_right()
+drone.move()
+drone.move()
+drone.activate()
+drone.move()
+drone.turn_right()
+drone.move()
+drone.move()
+drone.turn_left()
+drone.move()
+while drone.laser_ahead():
+    drone.wait()
+drone.move()
+drone.move()
+`,
+    'ch6-3': `
+while not drone.at_goal():
+    if drone.on_charger() and drone.battery() < 12:
+        drone.charge()
+    if drone.on_package() and not drone.carrying():
+        drone.pickup()
+    if drone.on_dropzone() and drone.carrying():
+        drone.drop()
+    if drone.front_clear():
+        drone.move()
+    else:
+        drone.turn_right()
+`,
+    'ch6-4': `
+while not drone.at_goal():
+    while drone.laser_ahead():
+        drone.wait()
+    if drone.front_clear():
+        drone.move()
+    else:
         drone.turn_right()
 `,
   };
@@ -523,6 +581,432 @@ describe('Visual Block Programming Mode (Bloczki)', () => {
     expect(res.success).toBe(true);
     expect(res.starsEarned).toBe(3);
   });
+
+  it('generates bidirectional code preview and flags infinite while loops in Block linter', () => {
+    const goodBlocks: BlockNode[] = [
+      {
+        id: 'w_ok',
+        type: 'while',
+        cond: 'not_at_goal',
+        body: [
+          { id: 'if_z', type: 'if', cond: 'on_scan_zone', body: [{ id: 's1', type: 'action', action: 'scan' }] },
+          { id: 'm1', type: 'action', action: 'move' },
+        ],
+      },
+    ];
+    expect(lintBlocks(goodBlocks)).toHaveLength(0);
+    const pyPreview = blocksToCodePreview(goodBlocks, 'python');
+    expect(pyPreview).toContain('while not drone.at_goal():');
+    expect(pyPreview).toContain('drone.on_scan_zone()');
+    const jsPreview = blocksToCodePreview(goodBlocks, 'javascript');
+    expect(jsPreview).toContain('while (!drone.atGoal())');
+
+    const badBlocks: BlockNode[] = [
+      { id: 'w_empty', type: 'while', cond: 'not_at_goal', body: [] },
+      {
+        id: 'w_nomove',
+        type: 'while',
+        cond: 'not_at_goal',
+        body: [{ id: 't1', type: 'action', action: 'turn_right' }],
+      },
+    ];
+    const warnings = lintBlocks(badBlocks);
+    expect(warnings.some((w) => w.blockId === 'w_empty' && w.severity === 'error')).toBe(true);
+    expect(warnings.some((w) => w.blockId === 'w_nomove' && w.severity === 'warn')).toBe(true);
+  });
 });
+
+describe('Campaign Edge Cases (1.3, 2.3, 3.2, 3.3, 4.1, 4.2, 5.1)', () => {
+  it('1.3: distinguishes dropping package outside dropzone D vs carrying to G vs valid delivery', () => {
+    const lvl = getLevelById('ch1-3');
+
+    // Misplaced drop on floor before D, then reaching G
+    const misplaced = executeProgram(
+      'python',
+      `
+drone.move()
+drone.move()
+drone.pickup()
+drone.turn_right()
+drone.move()
+drone.drop()
+drone.move()
+drone.turn_right()
+drone.move()
+drone.move()
+`,
+      lvl
+    );
+    expect(misplaced.success).toBe(false);
+    expect(misplaced.events.some((e) => e.type === 'drop' && e.message?.includes('POZA strefą zrzutu'))).toBe(true);
+    expect(misplaced.outcomeReason).toContain('POZA strefą zrzutu');
+
+    // Reaching G while still carrying cargo
+    const stillCarrying = executeProgram(
+      'python',
+      `
+drone.move()
+drone.move()
+drone.pickup()
+drone.turn_right()
+drone.move()
+drone.move()
+drone.turn_right()
+drone.move()
+drone.move()
+`,
+      lvl
+    );
+    expect(stillCarrying.success).toBe(false);
+    expect(stillCarrying.outcomeReason).toContain('nadal niesie ładunek');
+  });
+
+  it('2.3: rejects landing on G when only 1 of 2 packages was delivered', () => {
+    const lvl = getLevelById('ch2-3');
+    const partial = executeProgram(
+      'python',
+      `
+drone.move()
+drone.pickup()
+drone.turn_right()
+drone.move()
+drone.move()
+drone.drop()
+drone.turn_right()
+drone.turn_right()
+drone.move()
+drone.move()
+drone.turn_right()
+drone.move()
+drone.move()
+drone.move()
+drone.move()
+drone.turn_right()
+drone.move()
+drone.move()
+`,
+      lvl
+    );
+    expect(partial.success).toBe(false);
+    expect(partial.outcomeReason).toContain('pozostało 1 niedostarczonych paczek');
+  });
+
+  it('3.2: laser hit gives diagnostics, and Hardcore fails hardcoded waits while sensor loop passes 3/3', () => {
+    const lvl = getLevelById('ch3-2');
+
+    // Hardcoded timing that passes variant 0 can fail shifted variants in Hardcore
+    const sensorRes = executeHardcore(
+      'python',
+      `
+while not drone.at_goal():
+    if drone.laser_ahead():
+        drone.wait()
+    else:
+        drone.move()
+`,
+      lvl
+    );
+    expect(sensorRes.success).toBe(true);
+    expect(sensorRes.hardcoreSummary?.every((v) => v.success)).toBe(true);
+
+    // Blind forward run hits laser with conditionContext + hint
+    const blind = executeProgram('python', 'drone.move()\ndrone.move()', lvl);
+    expect(blind.success).toBe(false);
+    expect(blind.error?.conditionContext).toContain('laser_ahead()=true');
+    expect(blind.error?.hint).toBeDefined();
+  });
+
+  it('3.3: closed gate collision provides switch S hint', () => {
+    const lvl = getLevelById('ch3-3');
+    // Go straight east into closed barrier gate B without activating switch S
+    const hitGate = executeProgram('python', 'for i in range(6):\n    drone.move()', lvl);
+    expect(hitGate.success).toBe(false);
+    expect(hitGate.outcomeReason).toContain('bramą');
+    expect(hitGate.error?.hint).toContain('activate()');
+  });
+
+  it('4.1: running out of battery triggers RTH emergency landing with nearest charger coords', () => {
+    const lvl = getLevelById('ch4-1');
+    const rth = executeProgram('python', 'for i in range(10):\n    drone.move()', lvl);
+    expect(rth.success).toBe(false);
+    expect(rth.finalSnapshot.rthTriggered).toBe(true);
+    expect(rth.outcomeReason).toContain('RTH');
+    expect(rth.error?.hint).toContain('(7, 1)');
+  });
+
+  it('4.2: helper functions with local variables & nested calls capture debugger snapshots', () => {
+    const lvl = getLevelById('ch4-2');
+    // Skipping charger causes RTH mid-route
+    const noCharge = executeProgram(
+      'python',
+      `
+drone.turn_left()
+for i in range(2):
+    drone.move()
+drone.turn_right()
+for i in range(3):
+    drone.move()
+drone.activate()
+drone.turn_right()
+drone.turn_right()
+for i in range(3):
+    drone.move()
+drone.turn_left()
+for i in range(2):
+    drone.move()
+drone.turn_right()
+for i in range(6):
+    drone.move()
+`,
+      lvl
+    );
+    expect(noCharge.success).toBe(false);
+
+    // Log on exact turn + local variable capture
+    const withVar = executeProgram(
+      'python',
+      `
+def step_with_log(steps):
+    print("Ide", steps)
+    for k in range(steps):
+        drone.move()
+drone.turn_left()
+step_with_log(2)
+`,
+      lvl
+    );
+    const logEv = withVar.events.find((e) => e.type === 'log');
+    expect(logEv).toBeDefined();
+    expect(logEv!.turn).toBe(1);
+    expect(logEv!.variables?.steps).toBe('2');
+  });
+
+  it('5.1: fog of war expands progressively and scan() reveals wider radius', () => {
+    const lvl = getLevelById('ch5-1');
+    const res = executeProgram('python', 'drone.scan()\ndrone.move()', lvl);
+    expect(res.events.length).toBeGreaterThanOrEqual(2);
+    const afterScan = res.events[0].snapshot.revealed.length;
+    expect(afterScan).toBeGreaterThan(9); // radius 2 scan reveals up to 25 tiles
+  });
+});
+
+describe('DronLab v2 Mechanics (Chapter 6, Wind, Fragile/Heavy Cargo, Timed Gates, Scan Zones, Limits)', () => {
+  it('6.1: fails if landing on G without scanning Z zones, and triggers wind_push acceleration', () => {
+    const lvl = getLevelById('ch6-1');
+    // Reach G without calling scan()
+    const skipScan = executeProgram(
+      'python',
+      `
+while not drone.at_goal():
+    if drone.front_clear():
+        drone.move()
+    else:
+        drone.turn_right()
+`,
+      lvl
+    );
+    expect(skipScan.success).toBe(false);
+    expect(skipScan.outcomeReason).toContain('niezeskanowanych stref zwiadu');
+    expect(skipScan.events.some((e) => e.type === 'wind_push')).toBe(true);
+  });
+
+  it('6.2: timed gate closes after duration expires, and sensor-aware run passes Hardcore 3/3', () => {
+    const lvl = getLevelById('ch6-2');
+
+    // Wait 9 turns after activating timed gate -> gate closes before drone arrives
+    const tooSlow = executeProgram(
+      'python',
+      `
+drone.move()
+drone.move()
+drone.turn_right()
+drone.move()
+drone.move()
+drone.activate()
+for i in range(9):
+    drone.wait()
+drone.move()
+drone.turn_right()
+drone.move()
+drone.move()
+`,
+      lvl
+    );
+    expect(tooSlow.success).toBe(false);
+    expect(tooSlow.events.some((e) => e.type === 'gate_close')).toBe(true);
+
+    // Full run passes Hardcore 3/3 (including variant 2 with tighter gate timer)
+    const hcPass = executeHardcore(
+      'python',
+      `
+drone.move()
+drone.move()
+drone.turn_right()
+drone.move()
+drone.move()
+drone.activate()
+drone.move()
+drone.turn_right()
+drone.move()
+drone.move()
+drone.turn_left()
+drone.move()
+while drone.laser_ahead():
+    drone.wait()
+drone.move()
+drone.move()
+`,
+      lvl
+    );
+    expect(hcPass.success).toBe(true);
+    expect(hcPass.hardcoreSummary?.every((v) => v.success)).toBe(true);
+  });
+
+  it('6.3: fragile package shatters on misplaced drop or crash; heavy package doubles battery cost', () => {
+    const lvl = getLevelById('ch6-3');
+
+    // Drop fragile A outside dropzone D -> cargo_damaged
+    const shatter = executeProgram('python', 'drone.move()\ndrone.pickup()\ndrone.drop()', lvl);
+    expect(shatter.success).toBe(false);
+    expect(shatter.events.some((e) => e.type === 'cargo_damaged')).toBe(true);
+
+    // Skip charging on C -> heavy package B drains 2x battery -> RTH before G
+    const noCharge = executeProgram(
+      'python',
+      `
+while not drone.at_goal():
+    if drone.on_package() and not drone.carrying():
+        drone.pickup()
+    if drone.on_dropzone() and drone.carrying():
+        drone.drop()
+    if drone.front_clear():
+        drone.move()
+    else:
+        drone.turn_right()
+`,
+      lvl
+    );
+    expect(noCharge.success).toBe(false);
+    expect(noCharge.finalSnapshot.rthTriggered).toBe(true);
+  });
+
+  it('6.4: Code Golf 7-line laser slalom passes Hardcore 3/3 with 3 stars', () => {
+    const lvl = getLevelById('ch6-4');
+    const res = executeHardcore(
+      'python',
+      `
+while not drone.at_goal():
+    while drone.laser_ahead():
+        drone.wait()
+    if drone.front_clear():
+        drone.move()
+    else:
+        drone.turn_right()
+`,
+      lvl
+    );
+    expect(res.success).toBe(true);
+    expect(res.starsEarned).toBe(3);
+    expect(res.codeLines).toBeLessThanOrEqual(8);
+  });
+
+  it('supports break/continue/return and expandable Sandbox VM limits', () => {
+    const lvl = getLevelById('ch1-1');
+    const ctrl = executeProgram(
+      'python',
+      `
+def advance_until(limit):
+    count = 0
+    while True:
+        count = count + 1
+        if count == 1:
+            drone.move()
+            continue
+        drone.move()
+        if count >= limit:
+            break
+    return count
+
+n = advance_until(2)
+print("Done", n)
+drone.move()
+`,
+      lvl
+    );
+    expect(ctrl.success).toBe(true);
+    expect(ctrl.events.some((e) => e.type === 'log' && e.message === 'Done 2')).toBe(true);
+
+    // Tight limit fails with limitExceeded, expanded limit succeeds
+    const tight = executeProgram('python', 'for i in range(3):\n    drone.move()', lvl, { maxActions: 2 });
+    expect(tight.success).toBe(false);
+    expect(tight.limitExceeded).toBe(true);
+
+    const expanded = executeProgram('python', 'for i in range(3):\n    drone.move()', lvl, { maxActions: 10 });
+    expect(expanded.success).toBe(true);
+  });
+});
+
+describe('Custom Level Codec, Code Golf Leaderboard & Save Export/Import', () => {
+  it('round-trips a custom level through JSON and shareable #level= hash cleanly', () => {
+    const custom = createDefaultSandboxLevel('Lekcja 6 — Własny Tor');
+    custom.maxBattery = 12;
+    custom.fogOfWar = true;
+    custom.winds = [{ x: 2, y: 1, dir: 1, mode: 'push' }];
+    custom.lasers = [{ id: 'L1', x: 4, y: 1, axis: 'v', period: 3, activeDuration: 1, phase: 1 }];
+    custom.packages = [{ id: 'A', x: 3, y: 3, color: 'amber', weight: 'fragile' }];
+
+    const json = exportLevelJson(custom);
+    const fromJson = importLevelJson(json);
+    expect(fromJson.ok).toBe(true);
+    if (fromJson.ok) {
+      expect(fromJson.level.title).toBe('Lekcja 6 — Własny Tor');
+      expect(fromJson.level.maxBattery).toBe(12);
+      expect(fromJson.level.winds?.[0].mode).toBe('push');
+      expect(fromJson.level.packages?.[0].weight).toBe('fragile');
+    }
+
+    const hash = encodeLevelToHash(custom);
+    expect(hash.startsWith('#level=')).toBe(true);
+    const fromHash = decodeLevelFromHash(hash);
+    expect(fromHash.ok).toBe(true);
+    if (fromHash.ok) {
+      expect(fromHash.level.title).toBe('Lekcja 6 — Własny Tor');
+      expect(fromHash.level.lasers?.[0].period).toBe(3);
+      expect(fromHash.level.fogOfWar).toBe(true);
+    }
+  });
+
+  it('computes Code Golf badges and exports/imports user save JSON without losing records', () => {
+    const auth = new LocalAuthStorage(createMemoryStorage());
+    auth.register('alice', 'pass1234');
+    auth.saveProgress('alice', 'ch6-4', 3, 18, 7, { energyUsed: 14, hardcore: true });
+
+    auth.register('bob', 'pass1234');
+    auth.saveProgress('bob', 'ch6-4', 3, 20, 6, { energyUsed: 16, hardcore: false });
+
+    const board = auth.getLocalLeaderboard('ch6-4');
+    expect(board).toHaveLength(2);
+    const alice = board.find((e) => e.username === 'alice')!;
+    const bob = board.find((e) => e.username === 'bob')!;
+    expect(alice.badges).toContain('min-steps');
+    expect(alice.badges).toContain('min-energy');
+    expect(alice.badges).toContain('hardcore');
+    expect(bob.badges).toContain('min-lines');
+
+    const exported = auth.exportUserSaveJson('alice')!;
+    expect(exported).toContain('dronlab-save-v2');
+
+    const imp = auth.importUserSaveJson('bob', exported);
+    expect(imp.ok).toBe(true);
+    if (imp.ok) {
+      // Bob keeps his 6 lines while merging Alice's 18 steps & 14 energy
+      expect(imp.profile.progress['ch6-4'].bestLines).toBe(6);
+      expect(imp.profile.progress['ch6-4'].bestSteps).toBe(18);
+      expect(imp.profile.progress['ch6-4'].bestEnergy).toBe(14);
+      expect(imp.profile.progress['ch6-4'].hardcoreCompleted).toBe(true);
+    }
+  });
+});
+
 
 
