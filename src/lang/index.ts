@@ -230,7 +230,12 @@ export function executeProgram(
   opts: ExecutionOptions = {}
 ): RunResult {
   const effectiveLevel = opts.variant ? buildLevelVariant(level, opts.variant) : level;
-  const sim = new DroneSimulator(effectiveLevel, opts.maxActions ?? 400);
+  const sim = new DroneSimulator(effectiveLevel, {
+    maxActions: opts.maxActions ?? 400,
+    faults: opts.faults,
+    initialWorldPatch: opts.initialWorldPatch,
+    actorId: opts.actorId ?? 'player',
+  });
   const codeLines = countEffectiveLines(lang, code);
 
   let ast: ProgramAST;
@@ -279,6 +284,7 @@ export function executeProgram(
       energyUsed: sim.totalEnergyUsed,
       limitExceeded,
       ghostTrace: sim.getGhostTrace(),
+      faultStats: opts.faults?.length ? sim.getFaultStats() : undefined,
       error: { line, message, hint, phase: 'runtime' },
       outcomeReason: message,
     };
@@ -294,6 +300,8 @@ export function executeProgram(
     }
   }
 
+  const faultStats = opts.faults?.length ? sim.getFaultStats() : undefined;
+
   return {
     success,
     events: sim.getEvents(),
@@ -304,6 +312,7 @@ export function executeProgram(
     energyUsed: sim.totalEnergyUsed,
     limitExceeded: sim.didHitLimit || undefined,
     ghostTrace: sim.getGhostTrace(),
+    faultStats,
     error:
       !success && sim.failMessage
         ? {

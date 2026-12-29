@@ -1,5 +1,4 @@
-import * as THREE from 'three';
-import { UiMode, WorldThemeId } from '../types';
+import { WorldThemeId } from '../types';
 
 export interface WorldThemeMeta {
   id: WorldThemeId;
@@ -15,6 +14,14 @@ export interface WorldThemeMeta {
     trim: number;
     optic: number;
     strobe: boolean;
+  };
+  lighting: {
+    lightKey: number;
+    lightRim: number;
+    darkKey: number;
+    darkRim: number;
+    moteLight: number;
+    moteDark: number;
   };
   palette: {
     lightBg: number;
@@ -51,26 +58,34 @@ export const WORLD_THEMES: WorldThemeMeta[] = [
     cargoLabel: 'Ładunek',
     cargoUnit: 'rdzeń',
     droneLivery: {
-      chassis: 0x262d36,
-      canopy: 0xdbe2ea,
+      chassis: 0x3b4450,
+      canopy: 0xe3e8ef,
       frontRing: 0xd64515,
-      rearRing: 0x262d36,
+      rearRing: 0x343c47,
       trim: 0xd64515,
-      optic: 0x1e5aa8,
+      optic: 0x2563eb,
       strobe: false,
     },
+    lighting: {
+      lightKey: 0xfff8ef,
+      lightRim: 0xb9d4f5,
+      darkKey: 0xf4f7fb,
+      darkRim: 0x7cb0eb,
+      moteLight: 0x64748b,
+      moteDark: 0x94a3b8,
+    },
     palette: {
-      lightBg: 0xe1e6ec,
-      darkBg: 0x1b1d20,
-      plinth: 0x343a42,
-      floorA: '#f4f6f8',
-      floorB: '#e8edf2',
-      darkFloorA: '#2c3036',
-      darkFloorB: '#25292e',
-      wallSide: '#4b5563',
-      wallCap: '#dbe1e8',
-      darkWallSide: '#3a4048',
-      darkWallCap: '#6d7580',
+      lightBg: 0xd6dee7,
+      darkBg: 0x16191f,
+      plinth: 0x323943,
+      floorA: '#eef2f6',
+      floorB: '#e1e7ee',
+      darkFloorA: '#2c323b',
+      darkFloorB: '#242931',
+      wallSide: '#55606e',
+      wallCap: '#cfd7e0',
+      darkWallSide: '#424a56',
+      darkWallCap: '#6e7886',
       goalRing: 0x1f7a4c,
       dropzoneBase: 0xdbe6f3,
       dropzoneRing: 0x1e5aa8,
@@ -78,8 +93,8 @@ export const WORLD_THEMES: WorldThemeMeta[] = [
       chargerRing: 0x1f7a4c,
       conduit: 0xd64515,
       trail: 0xd64515,
-      fogCube: 0xcbd3dc,
-      darkFogCube: 0x2b3036,
+      fogCube: 0xc5ced8,
+      darkFogCube: 0x2b313a,
       cargoPrimary: 0xd64515,
       cargoSecondary: 0x1e5aa8,
       cargoStyle: 'cube',
@@ -92,26 +107,34 @@ export const WORLD_THEMES: WorldThemeMeta[] = [
     cargoLabel: 'Paczki',
     cargoUnit: 'paczka',
     droneLivery: {
-      chassis: 0x222529,
-      canopy: 0xeab308,
+      chassis: 0x383b40,
+      canopy: 0xebb924,
       frontRing: 0xd97706,
-      rearRing: 0x2c3035,
-      trim: 0xfacc15,
+      rearRing: 0x3a3f46,
+      trim: 0xf59e0b,
       optic: 0x0284c7,
       strobe: false,
     },
+    lighting: {
+      lightKey: 0xfff3de,
+      lightRim: 0xc8d8e8,
+      darkKey: 0xffedd5,
+      darkRim: 0x94b5d6,
+      moteLight: 0x92714a,
+      moteDark: 0xd9a05b,
+    },
     palette: {
-      lightBg: 0xe3e1dc,
-      darkBg: 0x1e1d1b,
-      plinth: 0x35322e,
-      floorA: '#eceae4',
-      floorB: '#e2dfd8',
-      darkFloorA: '#2f2d2a',
-      darkFloorB: '#282623',
-      wallSide: '#4b4e54',
-      wallCap: '#d6b44c',
-      darkWallSide: '#3b3d42',
-      darkWallCap: '#a88932',
+      lightBg: 0xd9d5cc,
+      darkBg: 0x1b1916,
+      plinth: 0x36322d,
+      floorA: '#e5e1d8',
+      floorB: '#d8d3c8',
+      darkFloorA: '#312e29',
+      darkFloorB: '#282521',
+      wallSide: '#505660',
+      wallCap: '#c9a43d',
+      darkWallSide: '#444850',
+      darkWallCap: '#a5842e',
       goalRing: 0xca8a04,
       dropzoneBase: 0xf3ead0,
       dropzoneRing: 0xb45309,
@@ -119,10 +142,10 @@ export const WORLD_THEMES: WorldThemeMeta[] = [
       chargerRing: 0x1f7a4c,
       conduit: 0xd97706,
       trail: 0xd97706,
-      fogCube: 0xd4d0c7,
-      darkFogCube: 0x302e2a,
-      cargoPrimary: 0xc49257,
-      cargoSecondary: 0x8f6b43,
+      fogCube: 0xcbc6bc,
+      darkFogCube: 0x302d28,
+      cargoPrimary: 0xc99658,
+      cargoSecondary: 0x966e42,
       cargoStyle: 'parcel',
     },
   },
@@ -133,7 +156,7 @@ export const WORLD_THEMES: WorldThemeMeta[] = [
     cargoLabel: 'Apteczki',
     cargoUnit: 'apteczka',
     droneLivery: {
-      chassis: 0x26292e,
+      chassis: 0x353a42,
       canopy: 0xf4f6f8,
       frontRing: 0xc42828,
       rearRing: 0xdbe0e6,
@@ -141,18 +164,26 @@ export const WORLD_THEMES: WorldThemeMeta[] = [
       optic: 0x2563eb,
       strobe: true,
     },
+    lighting: {
+      lightKey: 0xf5f8fc,
+      lightRim: 0xa6c4e2,
+      darkKey: 0xe2ecf7,
+      darkRim: 0xe07070,
+      moteLight: 0xdce4ee,
+      moteDark: 0xcbd5e1,
+    },
     palette: {
-      lightBg: 0xdfe4e8,
-      darkBg: 0x1a1c1f,
-      plinth: 0x2c3138,
-      floorA: '#d9dfe4',
-      floorB: '#cfd6dc',
-      darkFloorA: '#2c3035',
-      darkFloorB: '#24282d',
-      wallSide: '#596068',
-      wallCap: '#e7eaee',
-      darkWallSide: '#42474e',
-      darkWallCap: '#8a929b',
+      lightBg: 0xcdd6df,
+      darkBg: 0x15181e,
+      plinth: 0x2b313a,
+      floorA: '#cfd6de',
+      floorB: '#c2cbd4',
+      darkFloorA: '#2c3138',
+      darkFloorB: '#23282e',
+      wallSide: '#5b636e',
+      wallCap: '#dfe4ea',
+      darkWallSide: '#464d56',
+      darkWallCap: '#828b96',
       goalRing: 0xc42828,
       dropzoneBase: 0xf5e2e2,
       dropzoneRing: 0xc42828,
@@ -160,8 +191,8 @@ export const WORLD_THEMES: WorldThemeMeta[] = [
       chargerRing: 0x1f7a4c,
       conduit: 0xc42828,
       trail: 0xc42828,
-      fogCube: 0xc3cbd3,
-      darkFogCube: 0x2c3036,
+      fogCube: 0xbbc4ce,
+      darkFogCube: 0x2a2f37,
       cargoPrimary: 0xf8fafc,
       cargoSecondary: 0xf1f5f9,
       cargoStyle: 'medkit',
@@ -174,26 +205,34 @@ export const WORLD_THEMES: WorldThemeMeta[] = [
     cargoLabel: 'Zasobniki',
     cargoUnit: 'zbiornik',
     droneLivery: {
-      chassis: 0x2a3326,
-      canopy: 0x4d7c0f,
+      chassis: 0x3a4635,
+      canopy: 0x5c8f18,
       frontRing: 0xca8a04,
-      rearRing: 0x365314,
+      rearRing: 0x415f1c,
       trim: 0x84cc16,
       optic: 0x0284c7,
       strobe: false,
     },
+    lighting: {
+      lightKey: 0xfff8e6,
+      lightRim: 0xaed9b6,
+      darkKey: 0xeef5e6,
+      darkRim: 0x6ea87a,
+      moteLight: 0xb7c979,
+      moteDark: 0xa3d46a,
+    },
     palette: {
-      lightBg: 0xdfe7df,
-      darkBg: 0x191f1a,
-      plinth: 0x2e362c,
-      floorA: '#e5ece2',
-      floorB: '#d8e2d4',
-      darkFloorA: '#273028',
-      darkFloorB: '#212922',
-      wallSide: '#5c5448',
-      wallCap: '#8c9c78',
-      darkWallSide: '#443f37',
-      darkWallCap: '#5b6b4d',
+      lightBg: 0xcad8c8,
+      darkBg: 0x141b15,
+      plinth: 0x2d372b,
+      floorA: '#dce6d8',
+      floorB: '#cddac8',
+      darkFloorA: '#283329',
+      darkFloorB: '#202a21',
+      wallSide: '#786248',
+      wallCap: '#8a9b72',
+      darkWallSide: '#5b4b38',
+      darkWallCap: '#647652',
       goalRing: 0x1f7a4c,
       dropzoneBase: 0xd9eef5,
       dropzoneRing: 0x0369a1,
@@ -201,8 +240,8 @@ export const WORLD_THEMES: WorldThemeMeta[] = [
       chargerRing: 0x1d5fa7,
       conduit: 0xca8a04,
       trail: 0x1f7a4c,
-      fogCube: 0xc6d3c5,
-      darkFogCube: 0x252e26,
+      fogCube: 0xbdccb9,
+      darkFogCube: 0x242e25,
       cargoPrimary: 0x0284c7,
       cargoSecondary: 0x1f7a4c,
       cargoStyle: 'canister',
@@ -212,218 +251,4 @@ export const WORLD_THEMES: WorldThemeMeta[] = [
 
 export function getWorldTheme(id: WorldThemeId): WorldThemeMeta {
   return WORLD_THEMES.find((t) => t.id === id) ?? WORLD_THEMES[0];
-}
-
-export interface ThemeTextureSet {
-  floorA: THREE.CanvasTexture;
-  floorB: THREE.CanvasTexture;
-  wallSide: THREE.CanvasTexture;
-  wallCap: THREE.CanvasTexture;
-  helipad: THREE.CanvasTexture;
-}
-
-const textureCache = new Map<string, ThemeTextureSet>();
-
-function makeCanvasTexture(
-  size: number,
-  draw: (ctx: CanvasRenderingContext2D, s: number) => void
-): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  draw(ctx, size);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 4;
-  return tex;
-}
-
-function createFloorTileTex(baseColor: string, themeId: WorldThemeId, dark: boolean): THREE.CanvasTexture {
-  return makeCanvasTexture(128, (ctx, s) => {
-    ctx.fillStyle = baseColor;
-    ctx.fillRect(0, 0, s, s);
-
-    // Subtle crisp tile border inset
-    ctx.strokeStyle = dark ? 'rgba(255,255,255,0.06)' : 'rgba(23,26,31,0.08)';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(2, 2, s - 4, s - 4);
-
-    if (themeId === 'lab') {
-      // Precision corner calibration dots
-      ctx.fillStyle = dark ? 'rgba(255,255,255,0.12)' : 'rgba(23,26,31,0.14)';
-      for (const [cx, cy] of [
-        [14, 14],
-        [s - 14, 14],
-        [14, s - 14],
-        [s - 14, s - 14],
-      ]) {
-        ctx.beginPath();
-        ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    } else if (themeId === 'logistics') {
-      // Subtle concrete expansion cross & yellow corner tick
-      ctx.strokeStyle = dark ? 'rgba(250,204,21,0.12)' : 'rgba(180,83,9,0.14)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(10, 22);
-      ctx.lineTo(10, 10);
-      ctx.lineTo(22, 10);
-      ctx.stroke();
-    } else if (themeId === 'rescue') {
-      // Subtle tarmac speckle
-      ctx.fillStyle = dark ? 'rgba(255,255,255,0.04)' : 'rgba(15,23,42,0.05)';
-      for (let i = 0; i < 36; i++) {
-        const px = ((i * 37) % 116) + 6;
-        const py = ((i * 53) % 116) + 6;
-        ctx.fillRect(px, py, 3, 3);
-      }
-    } else if (themeId === 'eco') {
-      // Subtle topographic contour lines
-      ctx.strokeStyle = dark ? 'rgba(132,204,22,0.09)' : 'rgba(31,122,76,0.1)';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(s * 0.25, s * 0.25, 36, 0, Math.PI * 0.6);
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(s * 0.85, s * 0.85, 42, Math.PI, Math.PI * 1.55);
-      ctx.stroke();
-    }
-  });
-}
-
-function createWallSideTex(baseColor: string, themeId: WorldThemeId, dark: boolean): THREE.CanvasTexture {
-  return makeCanvasTexture(128, (ctx, s) => {
-    ctx.fillStyle = baseColor;
-    ctx.fillRect(0, 0, s, s);
-
-    if (themeId === 'logistics') {
-      // Corrugated steel warehouse racking ribs + yellow caution stripe near base
-      ctx.fillStyle = dark ? 'rgba(0,0,0,0.22)' : 'rgba(0,0,0,0.14)';
-      for (let x = 8; x < s; x += 16) {
-        ctx.fillRect(x, 12, 6, s - 32);
-      }
-      ctx.fillStyle = '#d97706';
-      ctx.fillRect(0, s - 16, s, 16);
-      ctx.fillStyle = '#1f2328';
-      for (let x = -16; x < s + 16; x += 24) {
-        ctx.beginPath();
-        ctx.moveTo(x, s);
-        ctx.lineTo(x + 12, s);
-        ctx.lineTo(x + 20, s - 16);
-        ctx.lineTo(x + 8, s - 16);
-        ctx.closePath();
-        ctx.fill();
-      }
-    } else if (themeId === 'rescue') {
-      // Concrete barrier with red-and-white diagonal rescue hazard band
-      ctx.fillStyle = '#f1f5f9';
-      ctx.fillRect(0, 14, s, 26);
-      ctx.fillStyle = '#c42828';
-      for (let x = -24; x < s + 24; x += 28) {
-        ctx.beginPath();
-        ctx.moveTo(x, 40);
-        ctx.lineTo(x + 14, 40);
-        ctx.lineTo(x + 26, 14);
-        ctx.lineTo(x + 12, 14);
-        ctx.closePath();
-        ctx.fill();
-      }
-    } else if (themeId === 'eco') {
-      // Stacked timber / natural fieldstone seams
-      ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-      ctx.lineWidth = 3;
-      for (let y = 26; y < s; y += 26) {
-        ctx.beginPath();
-        ctx.moveTo(0, y);
-        ctx.lineTo(s, y);
-        ctx.stroke();
-      }
-      ctx.beginPath();
-      ctx.moveTo(s * 0.45, 0);
-      ctx.lineTo(s * 0.45, 26);
-      ctx.moveTo(s * 0.72, 26);
-      ctx.lineTo(s * 0.72, 52);
-      ctx.moveTo(s * 0.3, 52);
-      ctx.lineTo(s * 0.3, 78);
-      ctx.stroke();
-    } else {
-      // Lab architectural concrete form seams
-      ctx.strokeStyle = dark ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.14)';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(8, 12, s - 16, s - 24);
-    }
-  });
-}
-
-function createWallCapTex(baseColor: string, themeId: WorldThemeId, dark: boolean): THREE.CanvasTexture {
-  return makeCanvasTexture(128, (ctx, s) => {
-    ctx.fillStyle = baseColor;
-    ctx.fillRect(0, 0, s, s);
-    ctx.strokeStyle = dark ? 'rgba(255,255,255,0.12)' : 'rgba(23,26,31,0.14)';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(6, 6, s - 12, s - 12);
-
-    if (themeId === 'logistics') {
-      ctx.fillStyle = 'rgba(23,26,31,0.18)';
-      ctx.fillRect(18, 18, s - 36, 10);
-      ctx.fillRect(18, s - 28, s - 36, 10);
-    } else if (themeId === 'rescue') {
-      ctx.fillStyle = '#c42828';
-      ctx.fillRect(18, 18, 18, 6);
-      ctx.fillRect(s - 36, s - 24, 18, 6);
-    }
-  });
-}
-
-function createHelipadTex(ringHex: number, themeId: WorldThemeId): THREE.CanvasTexture {
-  const accent = `#${ringHex.toString(16).padStart(6, '0')}`;
-  return makeCanvasTexture(256, (ctx, s) => {
-    const c = s / 2;
-    ctx.fillStyle = '#242b33';
-    ctx.fillRect(0, 0, s, s);
-
-    // Outer dashed technical ring
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 10;
-    ctx.setLineDash([22, 14]);
-    ctx.beginPath();
-    ctx.arc(c, c, s * 0.41, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Inner solid circle
-    ctx.strokeStyle = '#eef2f6';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.arc(c, c, s * 0.31, 0, Math.PI * 2);
-    ctx.stroke();
-
-    // Bold painted 'H' (or rescue cross-H) helipad emblem
-    ctx.fillStyle = themeId === 'rescue' ? '#f8fafc' : accent;
-    const barW = 18;
-    const barH = 92;
-    ctx.fillRect(c - 34, c - barH / 2, barW, barH);
-    ctx.fillRect(c + 16, c - barH / 2, barW, barH);
-    ctx.fillRect(c - 34, c - 9, 68, 18);
-  });
-}
-
-export function getThemeTextures(themeId: WorldThemeId, uiMode: UiMode): ThemeTextureSet {
-  const key = `${themeId}:${uiMode}`;
-  const cached = textureCache.get(key);
-  if (cached) return cached;
-
-  const meta = getWorldTheme(themeId);
-  const dark = uiMode === 'dark';
-  const set: ThemeTextureSet = {
-    floorA: createFloorTileTex(dark ? meta.palette.darkFloorA : meta.palette.floorA, themeId, dark),
-    floorB: createFloorTileTex(dark ? meta.palette.darkFloorB : meta.palette.floorB, themeId, dark),
-    wallSide: createWallSideTex(dark ? meta.palette.darkWallSide : meta.palette.wallSide, themeId, dark),
-    wallCap: createWallCapTex(dark ? meta.palette.darkWallCap : meta.palette.wallCap, themeId, dark),
-    helipad: createHelipadTex(meta.palette.goalRing, themeId),
-  };
-  textureCache.set(key, set);
-  return set;
 }

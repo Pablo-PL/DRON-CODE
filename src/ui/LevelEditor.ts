@@ -1,7 +1,10 @@
 import {
   Direction,
+  DuelKind,
+  GameModeId,
   LaserDef,
   LevelDef,
+  ModeRulesDef,
   PackageDef,
   PackageWeight,
   SwitchGateLink,
@@ -16,6 +19,8 @@ import {
   importLevelJson,
 } from '../levels/customLevel';
 import { DIR_NAMES } from '../engine/simulator';
+import { GAME_MODES } from '../modes/catalog';
+import { FAULT_PRESETS, FaultPresetId, getFaultRulesForLevel } from '../modes/faults';
 
 export type PaintTool =
   | 'floor'
@@ -38,8 +43,8 @@ export interface LevelEditorCallbacks {
 /**
  * Interactive Grid & Mission Editor for Sandbox mode.
  * Supports painting all tile types, timed switch-gate links, configurable lasers,
- * wind push/drain zones, package weights, fog of war, battery limits, JSON I/O,
- * and shareable `#level=...` URL hash generation.
+ * wind push/drain zones, package weights, fog of war, battery limits, v3 modeRules,
+ * JSON I/O, and shareable `#level=...` URL hash generation.
  */
 export class LevelEditorModal {
   private backdrop: HTMLElement;
@@ -55,6 +60,10 @@ export class LevelEditorModal {
   private windMode: WindMode = 'push';
   private pkgWeight: PackageWeight = 'standard';
   private gateDuration = 0; // 0 = permanent open
+  private modeDefault: GameModeId = 'campaign';
+  private modeFaultPreset: FaultPresetId | 'none' = 'none';
+  private modeDuelKind: DuelKind = 'race';
+  private modeEcoTarget = 850;
   private statusText = '';
   private ioBoxValue = '';
 
@@ -86,10 +95,37 @@ export class LevelEditorModal {
     } else {
       this.draft = createDefaultSandboxLevel();
     }
+    this.modeDefault = this.draft.modeRules?.defaultMode ?? 'campaign';
+    this.modeFaultPreset = this.draft.modeRules?.faults?.length ? 'auto' : 'none';
+    this.modeDuelKind = this.draft.modeRules?.duelKind ?? 'race';
+    this.modeEcoTarget = this.draft.modeRules?.ecoTargetScore ?? 850;
     this.statusText = 'Klikaj pola na siatce, aby malować wybranym narzędziem.';
     this.ioBoxValue = '';
     this.render();
     this.backdrop.classList.add('is-open');
+  }
+
+  private syncDraftModeRules(): void {
+    const rules: ModeRulesDef = { ...(this.draft.modeRules ?? {}) };
+    if (this.modeDefault !== 'campaign') rules.defaultMode = this.modeDefault;
+    else delete rules.defaultMode;
+
+    if (this.modeFaultPreset !== 'none') {
+      rules.faults = getFaultRulesForLevel(this.draft, this.modeFaultPreset);
+    } else {
+      delete rules.faults;
+    }
+
+    if (this.modeDefault === 'duel') rules.duelKind = this.modeDuelKind;
+    else delete rules.duelKind;
+
+    if (this.modeEcoTarget !== 850 || this.modeDefault === 'eco') {
+      rules.ecoTargetScore = this.modeEcoTarget;
+    } else {
+      delete rules.ecoTargetScore;
+    }
+
+    this.draft.modeRules = Object.keys(rules).length > 0 ? rules : undefined;
   }
 
   close(): void {
@@ -374,8 +410,41 @@ export class LevelEditorModal {
                 <input id="le-bat" type="range" min="0" max="40" value="${this.draft.maxBattery ?? 0}" />
               </div>
               <div class="le-slider-row">
-                <label for="le-gate-dur">Czas bramy (S→B): <strong>${this.gateDuration === 0 ? 'Stała' : `${this.gateDuration} tur`}</strong></label>
+                <label for="le-gate-dur">Czas bramy (S-B): <strong>${this.gateDuration === 0 ? 'Stała' : `${this.gateDuration} tur`}</strong></label>
                 <input id="le-gate-dur" type="range" min="0" max="16" value="${this.gateDuration}" />
+              </div>
+            </div>
+
+            <div class="le-section le-subpanel">
+              <div class="le-field-label">Reguły trybu (JSON / #level)</div>
+              <label class="le-field-label" for="le-mode-default">Domyślny tryb gry</label>
+              <select id="le-mode-default" class="le-input">
+                ${GAME_MODES.map(
+                  (m) =>
+                    `<option value="${m.id}"${m.id === this.modeDefault ? ' selected' : ''}>${m.label}</option>`
+                ).join('')}
+              </select>
+              <label class="le-field-label" for="le-mode-fault" style="margin-top:6px;">Wstrzykiwanie awarii</label>
+              <select id="le-mode-fault" class="le-input">
+                <option value="none"${this.modeFaultPreset === 'none' ? ' selected' : ''}>Brak awarii</option>
+                ${FAULT_PRESETS.map(
+                  (p) =>
+                    `<option value="${p.id}"${p.id === this.modeFaultPreset ? ' selected' : ''}>${p.label}</option>`
+                ).join('')}
+              </select>
+              ${
+                this.modeDefault === 'duel'
+                  ? `
+                <div class="le-dir-row" style="margin-top:6px;">
+                  <button type="button" class="le-mini-btn${this.modeDuelKind === 'race' ? ' is-active' : ''}" data-mduel="race">Wyścig</button>
+                  <button type="button" class="le-mini-btn${this.modeDuelKind === 'relay' ? ' is-active' : ''}" data-mduel="relay">Sztafeta</button>
+                </div>
+              `
+                  : ''
+              }
+              <div class="le-slider-row" style="margin-top:6px;">
+                <label for="le-eco-target">Cel Eco: <strong>${this.modeEcoTarget} pkt</strong></label>
+                <input id="le-eco-target" type="range" min="600" max="1400" step="25" value="${this.modeEcoTarget}" />
               </div>
             </div>
           </div>
@@ -560,6 +629,32 @@ export class LevelEditorModal {
       this.render();
     });
 
+    this.backdrop.querySelector<HTMLSelectElement>('#le-mode-default')?.addEventListener('change', (e) => {
+      this.modeDefault = (e.target as HTMLSelectElement).value as GameModeId;
+      this.syncDraftModeRules();
+      this.render();
+    });
+
+    this.backdrop.querySelector<HTMLSelectElement>('#le-mode-fault')?.addEventListener('change', (e) => {
+      this.modeFaultPreset = (e.target as HTMLSelectElement).value as FaultPresetId | 'none';
+      this.syncDraftModeRules();
+      this.render();
+    });
+
+    this.backdrop.querySelectorAll<HTMLButtonElement>('[data-mduel]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.modeDuelKind = btn.dataset.mduel as DuelKind;
+        this.syncDraftModeRules();
+        this.render();
+      });
+    });
+
+    this.backdrop.querySelector<HTMLInputElement>('#le-eco-target')?.addEventListener('input', (e) => {
+      this.modeEcoTarget = Number((e.target as HTMLInputElement).value);
+      this.syncDraftModeRules();
+      this.render();
+    });
+
     this.backdrop.querySelectorAll<HTMLButtonElement>('.le-cell').forEach((cell) => {
       cell.addEventListener('click', () => {
         this.paintCell(Number(cell.dataset.gx), Number(cell.dataset.gy));
@@ -572,13 +667,15 @@ export class LevelEditorModal {
     });
 
     this.backdrop.querySelector('#le-btn-export')?.addEventListener('click', () => {
+      this.syncDraftModeRules();
       this.ioBoxValue = exportLevelJson(this.draft);
-      this.statusText = 'Wyeksportowano misję do formatu JSON poniżej.';
+      this.statusText = 'Wyeksportowano misję z regułami trybu do formatu JSON poniżej.';
       this.copyToClipboard(this.ioBoxValue);
       this.render();
     });
 
     this.backdrop.querySelector('#le-btn-share')?.addEventListener('click', () => {
+      this.syncDraftModeRules();
       const hash = encodeLevelToHash(this.draft);
       const base =
         typeof window !== 'undefined' ? `${window.location.origin}${window.location.pathname}` : '';
@@ -607,6 +704,10 @@ export class LevelEditorModal {
         this.statusText = `Błąd importu: ${res.error}`;
       } else {
         this.draft = res.level;
+        this.modeDefault = this.draft.modeRules?.defaultMode ?? 'campaign';
+        this.modeFaultPreset = this.draft.modeRules?.faults?.length ? 'auto' : 'none';
+        this.modeDuelKind = this.draft.modeRules?.duelKind ?? 'race';
+        this.modeEcoTarget = this.draft.modeRules?.ecoTargetScore ?? 850;
         this.statusText = `Zaimportowano misję: "${res.level.title}" (${res.level.width}x${res.level.height}).`;
       }
       this.render();
@@ -614,6 +715,10 @@ export class LevelEditorModal {
 
     this.backdrop.querySelector('#le-btn-new')?.addEventListener('click', () => {
       this.draft = createDefaultSandboxLevel();
+      this.modeDefault = 'campaign';
+      this.modeFaultPreset = 'none';
+      this.modeDuelKind = 'race';
+      this.modeEcoTarget = 850;
       this.statusText = 'Utworzono czystą mapę Sandbox 9x7.';
       this.render();
     });
@@ -625,6 +730,7 @@ export class LevelEditorModal {
         this.render();
         return;
       }
+      this.syncDraftModeRules();
       this.close();
       this.callbacks.onApplySandbox(JSON.parse(JSON.stringify(this.draft)) as LevelDef);
     });

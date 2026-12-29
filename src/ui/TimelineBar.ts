@@ -33,6 +33,8 @@ function shortEventLabel(ev: SimEvent): string {
       return 'Wiatr';
     case 'gate_close':
       return 'Brama zamk.';
+    case 'sensor_fault':
+      return 'Awaria czujnika';
     case 'log':
       return 'Log';
     case 'victory':
@@ -53,9 +55,11 @@ function shortEventLabel(ev: SimEvent): string {
 function eventPillClass(ev: SimEvent): string {
   if (ev.type === 'victory') return 'is-ok';
   if (ev.type === 'log') return 'is-log';
+  if (ev.type === 'sensor_fault') return ev.sensorFault?.mitigated ? 'is-special' : 'is-fault';
   if (ev.type === 'crash' || ev.type === 'laser_hit' || ev.type === 'battery_empty' || ev.type === 'cargo_damaged' || ev.type === 'incomplete') {
     return 'is-err';
   }
+  if (ev.actorId === 'rival') return 'is-rival';
   if (ev.type === 'pickup' || ev.type === 'drop' || ev.type === 'activate' || ev.type === 'charge' || ev.type === 'scan' || ev.type === 'wind_push') {
     return 'is-special';
   }
@@ -187,15 +191,25 @@ export class TimelineBar {
       .map((ev, idx) => {
         const cls = eventPillClass(ev);
         const current = idx === this.activeIdx ? ' is-current' : '';
+        const actorPrefix = ev.actorId === 'rival' ? '[Rywal] ' : '';
+        const rcPrefix = ev.overrideTurn !== undefined ? '[RC] ' : '';
         const logDetail = ev.type === 'log' && ev.message ? `: ${ev.message}` : ev.message ? ` — ${ev.message}` : '';
-        const title = `Tura ${ev.turn} (L${ev.line}): ${shortEventLabel(ev)}${logDetail}`;
+        const title = `${actorPrefix}${rcPrefix}Tura ${ev.turn} (L${ev.line}): ${shortEventLabel(ev)}${logDetail}`;
         const label =
           ev.type === 'log'
             ? `L${ev.turn}`
+            : ev.type === 'sensor_fault'
+            ? ev.sensorFault?.mitigated
+              ? 'FX'
+              : 'GL'
             : ev.type === 'victory'
             ? 'OK'
             : ev.type === 'crash' || ev.type === 'laser_hit' || ev.type === 'cargo_damaged'
             ? '!'
+            : ev.actorId === 'rival'
+            ? `R${ev.turn}`
+            : ev.overrideTurn !== undefined
+            ? `RC${ev.turn}`
             : `T${ev.turn}`;
         return `
           <button

@@ -388,6 +388,12 @@ export class SoundEngine {
         this.playTone(2100, 1480, 0.12, 'sine', 0.07, 0.11);
         break;
 
+      case 'sensor_fault':
+        // Brief telemetry static chirp
+        this.playTone(1420, 620, 0.055, 'square', 0.07);
+        this.playTone(980, 1520, 0.045, 'triangle', 0.05, 0.05);
+        break;
+
       case 'cargo_damaged':
         // Crisp glass/ceramic shatter + rotor halt
         this.stopRotor();

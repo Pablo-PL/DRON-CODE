@@ -450,11 +450,11 @@ export class DroneVM {
       case 'scan':
         return this.sim.scan(line);
       case 'frontClear':
-        return this.sim.frontClear();
+        return this.sim.frontClear(line);
       case 'leftClear':
-        return this.sim.leftClear();
+        return this.sim.leftClear(line);
       case 'rightClear':
-        return this.sim.rightClear();
+        return this.sim.rightClear(line);
       case 'atGoal':
         return this.sim.atGoal();
       case 'onPackage':
@@ -478,7 +478,7 @@ export class DroneVM {
       case 'gateTimer':
         return this.sim.getGateTimer();
       case 'laserAhead':
-        return this.sim.laserAhead();
+        return this.sim.laserAhead(line);
       case 'getX':
         return this.sim.getX();
       case 'getY':

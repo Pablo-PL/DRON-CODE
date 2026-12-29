@@ -12,6 +12,13 @@ import { LocalAuthStorage, sha256Hex } from '../auth/storage';
 import { applyCompletion, getCompletions } from '../lang/autocomplete';
 import { BlockNode, blocksToCodePreview, lintBlocks, serializeBlocks } from '../lang/blocks';
 import { LanguageId } from '../types';
+import { computeLineDiff, getBugHuntChallenge, REFERENCE_PYTHON_SOLUTIONS } from '../modes/catalog';
+import { getFaultRulesForLevel } from '../modes/faults';
+import { runAutograder } from '../modes/autograder';
+import { getDefaultRivalScript, runDuelRace, runDuelRelay } from '../modes/duel';
+import { actionsToCode, RCSession } from '../modes/rcRecorder';
+import { computeEcoScore, getParGhostTrace } from '../modes/ecoScore';
+import { runBuiltInRegressionSuite } from '../modes/regressionRunner';
 
 function createMemoryStorage() {
   const data = new Map<string, string>();
@@ -1007,6 +1014,181 @@ describe('Custom Level Codec, Code Golf Leaderboard & Save Export/Import', () =>
     }
   });
 });
+
+describe('DronLab v3 Game Modes, ModeRules Codec & Built-in Regression Suite', () => {
+  it('Bug Hunt: curated broken code fails for all 16 campaign missions and computeLineDiff highlights fixes', () => {
+    for (const lvl of CAMPAIGN_LEVELS) {
+      const ch = getBugHuntChallenge(lvl, 'python');
+      const broken = executeProgram('python', ch.brokenCode, lvl);
+      expect(broken.success, `Bug Hunt broken code on ${lvl.id} should fail initially`).toBe(false);
+    }
+
+    const diff = computeLineDiff('for i in range(4):\n    drone.move()', 'for i in range(3):\n    drone.move()');
+    expect(diff.some((d) => d.type === 'del' && d.text.includes('range(4)'))).toBe(true);
+    expect(diff.some((d) => d.type === 'add' && d.text.includes('range(3)'))).toBe(true);
+  });
+
+  it('Fault Injection: injects deterministic front_clear & scan_delay glitches and tracks defensive mitigation', () => {
+    const lvl31 = getLevelById('ch3-1');
+    const frontRules = getFaultRulesForLevel(lvl31, 'front_glitch');
+    const defensiveFront = `def safe_front():
+    a = drone.front_clear()
+    b = drone.front_clear()
+    return b
+
+while not drone.at_goal():
+    if safe_front():
+        drone.move()
+    elif drone.right_clear():
+        drone.turn_right()
+    else:
+        drone.turn_left()
+`;
+    const res31 = executeProgram('python', defensiveFront, lvl31, { faults: frontRules });
+    expect(res31.success).toBe(true);
+    expect(res31.faultStats?.triggered).toBeGreaterThan(0);
+    expect(res31.faultStats?.mitigated).toBeGreaterThan(0);
+    expect(res31.events.some((e) => e.type === 'sensor_fault' && e.sensorFault?.mitigated === false)).toBe(true);
+    expect(res31.events.some((e) => e.type === 'sensor_fault' && e.sensorFault?.mitigated === true)).toBe(true);
+
+    const lvl61 = getLevelById('ch6-1');
+    const scanRules = getFaultRulesForLevel(lvl61, 'scan_delay');
+    const singleScanNaive = REFERENCE_PYTHON_SOLUTIONS['ch6-1'];
+    const naiveRes = executeProgram('python', singleScanNaive, lvl61, { faults: scanRules });
+    expect(naiveRes.success).toBe(false);
+
+    const defensiveScan = `while not drone.at_goal():
+    while drone.on_scan_zone():
+        drone.scan()
+    if drone.front_clear():
+        drone.move()
+    elif drone.right_clear():
+        drone.turn_right()
+    else:
+        drone.turn_left()
+`;
+    const defScanRes = executeProgram('python', defensiveScan, lvl61, { faults: scanRules });
+    expect(defScanRes.success).toBe(true);
+    expect(defScanRes.faultStats?.mitigated).toBeGreaterThanOrEqual(3);
+  });
+
+  it('Autograder / Exam: grades sensor code 5.0 (5/5) and catches hardcoded laser assumptions', () => {
+    const lvl32 = getLevelById('ch3-2');
+    const good = runAutograder('python', REFERENCE_PYTHON_SOLUTIONS['ch3-2'], lvl32);
+    expect(good.passed).toBe(good.total);
+    expect(good.grade).toBe('5.0');
+
+    const bad = runAutograder('python', 'for i in range(7):\n    drone.move()', lvl32);
+    expect(bad.passed).toBeLessThan(bad.total);
+    expect(bad.cases.some((c) => c.hidden && !c.success)).toBe(true);
+  });
+
+  it('Duel Race & Cooperative Relay: simulates two drones with actorId, rival snapshots, and worldPatch handoff', () => {
+    const lvl31 = getLevelById('ch3-1');
+    const rivalBot = getDefaultRivalScript(lvl31, 'race');
+    const race = runDuelRace('python', REFERENCE_PYTHON_SOLUTIONS['ch3-1'], rivalBot, lvl31);
+    expect(race.success).toBe(true);
+    expect(race.duelReport?.winner).toBe('player');
+    expect(race.events.some((e) => e.actorId === 'rival')).toBe(true);
+    expect(race.events.every((e) => e.snapshot.rival !== undefined)).toBe(true);
+
+    // Relay on 3.3: Scout opens gate B, so Player Drone B only flies 6 tiles straight east!
+    const lvl33 = getLevelById('ch3-3');
+    const scoutBot = getDefaultRivalScript(lvl33, 'relay');
+    const relay = runDuelRelay('python', 'for i in range(6):\n    drone.move()', scoutBot, lvl33);
+    expect(relay.success).toBe(true);
+    expect(relay.duelReport?.winner).toBe('coop_win');
+  });
+
+  it('RC / Teach-by-Demo: records live moves, folds loops across Python/C/Java/JS/Blocks, and supports mid-sim override', () => {
+    const lvl = getLevelById('ch1-1');
+    const rc = new RCSession(lvl);
+    rc.perform('move');
+    rc.perform('move');
+    rc.undo();
+    expect(rc.getActions()).toHaveLength(1);
+    rc.perform('move');
+    const done = rc.perform('move');
+    expect(done.won).toBe(true);
+
+    for (const lang of ['python', 'c', 'java', 'javascript', 'blocks'] as LanguageId[]) {
+      const generated = actionsToCode(rc.getActions(), lang);
+      const res = executeProgram(lang, generated, lvl);
+      expect(res.success, `RC generated code failed for ${lang}`).toBe(true);
+    }
+
+    // Mid-simulation takeover from turn 1 snapshot
+    const t1Snap = rc.getEvents()[0].snapshot;
+    const takeover = new RCSession(lvl, t1Snap, 1);
+    takeover.perform('move');
+    const fin = takeover.perform('move');
+    expect(fin.won).toBe(true);
+    expect(fin.events.some((e) => e.overrideTurn === 1)).toBe(true);
+  });
+
+  it('Eco / Time-Attack: scores efficiency + risk bonus and provides cached 3D Par Ghost trace', () => {
+    const lvl61 = getLevelById('ch6-1');
+    const run = executeProgram('python', REFERENCE_PYTHON_SOLUTIONS['ch6-1'], lvl61);
+    const eco = computeEcoScore(run, lvl61);
+    expect(eco.total).toBeGreaterThanOrEqual(eco.targetScore);
+    expect(eco.riskBonus).toBeGreaterThan(0);
+    expect(getParGhostTrace(lvl61).length).toBeGreaterThan(5);
+  });
+
+  it('ModeRules JSON/#level= codec and per-mode localStorage progress round-trip cleanly', () => {
+    const custom = createDefaultSandboxLevel('Egzamin Awaryjny');
+    custom.modeRules = {
+      defaultMode: 'autograder',
+      ecoTargetScore: 950,
+      duelKind: 'relay',
+      faults: getFaultRulesForLevel(custom, 'front_glitch'),
+      bugHuntTitle: 'Zepsuty czujnik',
+      bugHuntCode: { python: 'drone.move()' },
+    };
+    const hash = encodeLevelToHash(custom);
+    const decoded = decodeLevelFromHash(hash);
+    expect(decoded.ok).toBe(true);
+    if (decoded.ok) {
+      expect(decoded.level.modeRules?.defaultMode).toBe('autograder');
+      expect(decoded.level.modeRules?.ecoTargetScore).toBe(950);
+      expect(decoded.level.modeRules?.duelKind).toBe('relay');
+      expect(decoded.level.modeRules?.faults).toHaveLength(1);
+      expect(decoded.level.modeRules?.bugHuntTitle).toBe('Zepsuty czujnik');
+    }
+
+    const auth = new LocalAuthStorage(createMemoryStorage());
+    auth.register('pilot_v3', 'secret99');
+    auth.saveModeProgress('pilot_v3', 'ch3-2', 'autograder', {
+      completed: true,
+      bestScore: 100,
+      passedSummary: 'Ocena 5.0 (5/5)',
+    });
+    auth.saveModeProgress('pilot_v3', 'ch3-2', 'eco', {
+      completed: true,
+      bestScore: 965,
+      bestSteps: 12,
+      passedSummary: '965 pkt (S)',
+    });
+    const exported = auth.exportUserSaveJson('pilot_v3')!;
+    auth.register('pilot_v3_copy', 'secret99');
+    const merged = auth.importUserSaveJson('pilot_v3_copy', exported);
+    expect(merged.ok).toBe(true);
+    if (merged.ok) {
+      expect(merged.profile.progress['ch3-2'].modeRecords?.autograder?.completed).toBe(true);
+      expect(merged.profile.progress['ch3-2'].modeRecords?.eco?.bestScore).toBe(965);
+    }
+  });
+
+  it('Built-in Regression Suite ("Testy pakietu") passes 100% of all checks', () => {
+    const suite = runBuiltInRegressionSuite();
+    expect(suite.total).toBeGreaterThanOrEqual(20);
+    for (const r of suite.results) {
+      expect(r.passed, `Built-in test failed: ${r.name} (${r.detail})`).toBe(true);
+    }
+    expect(suite.passed).toBe(suite.total);
+  });
+});
+
 
 
 

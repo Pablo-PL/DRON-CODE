@@ -6,6 +6,15 @@ export type UiMode = 'light' | 'dark';
 
 export type CameraMode = 'orbit' | 'topdown' | 'follow' | 'fpv';
 
+export type GameModeId =
+  | 'campaign'
+  | 'bughunt'
+  | 'fault'
+  | 'autograder'
+  | 'duel'
+  | 'rc'
+  | 'eco';
+
 export type Direction = 0 | 1 | 2 | 3; // 0: North (-y), 1: East (+x), 2: South (+y), 3: West (-x)
 
 export type TileType =
@@ -21,6 +30,59 @@ export type TileType =
 export type PackageWeight = 'standard' | 'heavy' | 'fragile';
 
 export type WindMode = 'push' | 'drain';
+
+export type ActorId = 'player' | 'rival';
+
+export type FaultSensorName = 'front_clear' | 'right_clear' | 'left_clear' | 'laser_ahead' | 'scan';
+
+export type FaultKind = 'transient_false' | 'transient_true' | 'inverted_glitch' | 'scan_delay';
+
+export interface SensorFaultRule {
+  id: string;
+  sensor: FaultSensorName;
+  kind: FaultKind;
+  /** Fault fires on turns >= startTurn matching everyNTurns (or always when everyNTurns=1). */
+  startTurn: number;
+  everyNTurns: number;
+  /** If true, reading the sensor a 2nd time on the same turn clears the glitch (rewards defensive double-check). */
+  clearsOnRecheck?: boolean;
+  description: string;
+}
+
+export interface SensorFaultRecord {
+  sensor: FaultSensorName;
+  kind: FaultKind;
+  rawValue: string;
+  reportedValue: string;
+  turn: number;
+  mitigated: boolean;
+}
+
+export interface AutograderCaseDef {
+  id: string;
+  label: string;
+  hidden?: boolean;
+  laserPhaseShift?: number;
+  batteryDelta?: number;
+  gateDurationDelta?: number;
+  extraWinds?: WindZoneDef[];
+  faults?: SensorFaultRule[];
+  maxStepsOverride?: number;
+}
+
+export type DuelKind = 'race' | 'relay';
+
+export interface ModeRulesDef {
+  defaultMode?: GameModeId;
+  bugHuntTitle?: string;
+  bugHuntHint?: string;
+  bugHuntCode?: Partial<Record<Exclude<LanguageId, 'blocks'>, string>>;
+  faults?: SensorFaultRule[];
+  autograderCases?: AutograderCaseDef[];
+  duelKind?: DuelKind;
+  rivalScript?: string;
+  ecoTargetScore?: number;
+}
 
 export interface GridPos {
   x: number;
@@ -87,6 +149,8 @@ export interface LevelDef {
   requireAllPackages?: boolean;
   /** True for user-created custom / sandbox missions. */
   isCustom?: boolean;
+  /** Optional embedded game-mode rules (Bug Hunt, Fault Injection, Autograder, Duel, Eco). */
+  modeRules?: ModeRulesDef;
   stars: {
     maxSteps: number;
     maxLines: number;
@@ -135,6 +199,16 @@ export interface SensorReadout {
   gateTimer: number;
 }
 
+export interface RivalDroneSnapshot {
+  x: number;
+  y: number;
+  dir: Direction;
+  carryingId: string | null;
+  steps: number;
+  finished: boolean;
+  crashed: boolean;
+}
+
 export interface WorldSnapshot {
   droneX: number;
   droneY: number;
@@ -157,6 +231,13 @@ export interface WorldSnapshot {
   revealed: string[]; // "x,y" (used when fogOfWar is true)
   rthTriggered: boolean;
   sensors: SensorReadout;
+  /** Optional second drone state in Pojedynek / Sztafeta modes. */
+  rival?: RivalDroneSnapshot;
+  /** Count of injected sensor faults triggered & mitigated so far. */
+  faultHits?: number;
+  faultMitigated?: number;
+  /** Risk-taking telemetry events (near-laser transit, wind-boost shortcut) for Eco / Time-Attack. */
+  riskEvents?: number;
 }
 
 export type SimEventType =
@@ -170,6 +251,7 @@ export type SimEventType =
   | 'scan'
   | 'wind_push'
   | 'gate_close'
+  | 'sensor_fault'
   | 'log'
   | 'crash'
   | 'cargo_damaged'
@@ -182,6 +264,9 @@ export interface SimEvent {
   type: SimEventType;
   line: number;
   turn: number;
+  actorId?: ActorId;
+  sensorFault?: SensorFaultRecord;
+  overrideTurn?: number;
   message?: string;
   hint?: string;
   fromX?: number;
@@ -206,12 +291,26 @@ export interface GhostStep {
   carrying: boolean;
 }
 
+export interface InitialWorldPatch {
+  activatedSwitches?: string[];
+  openGates?: string[];
+  scannedZones?: string[];
+  revealed?: string[];
+  gateTimers?: Record<string, number>;
+}
+
 export interface ExecutionOptions {
   maxOps?: number;
   maxActions?: number;
   maxCallDepth?: number;
   /** Hardcore deterministic variant index (0 = standard, 1..2 = phase/timing variants). */
   variant?: number;
+  /** Active Fault Injection rules for Awaria / Kwarantanna mode. */
+  faults?: SensorFaultRule[];
+  /** Shared world state inherited from Drone A in Sztafeta (Relay) mode. */
+  initialWorldPatch?: InitialWorldPatch;
+  /** Actor tag attached to emitted SimEvents (defaults to 'player'). */
+  actorId?: ActorId;
 }
 
 export interface HardcoreVariantSummary {
@@ -220,6 +319,48 @@ export interface HardcoreVariantSummary {
   stepsUsed: number;
   energyUsed: number;
   reason?: string;
+}
+
+export interface AutograderCaseResult {
+  id: string;
+  label: string;
+  hidden: boolean;
+  success: boolean;
+  stepsUsed: number;
+  energyUsed: number;
+  reason: string;
+  levelVariant: LevelDef;
+  runResult: RunResult;
+}
+
+export interface AutograderReport {
+  passed: number;
+  total: number;
+  grade: string;
+  scorePct: number;
+  cases: AutograderCaseResult[];
+}
+
+export interface DuelReport {
+  kind: DuelKind;
+  winner: 'player' | 'rival' | 'tie' | 'coop_win' | 'coop_fail';
+  playerSuccess: boolean;
+  rivalSuccess: boolean;
+  playerSteps: number;
+  rivalSteps: number;
+  playerEnergy: number;
+  rivalEnergy: number;
+  summary: string;
+}
+
+export interface EcoScoreBreakdown {
+  total: number;
+  stepScore: number;
+  energyScore: number;
+  riskBonus: number;
+  targetScore: number;
+  grade: 'S' | 'A' | 'B' | 'C';
+  beatTarget: boolean;
 }
 
 export interface RunResult {
@@ -233,6 +374,11 @@ export interface RunResult {
   limitExceeded?: boolean;
   ghostTrace: GhostStep[];
   hardcoreSummary?: HardcoreVariantSummary[];
+  faultStats?: { triggered: number; mitigated: number };
+  autograderReport?: AutograderReport;
+  duelReport?: DuelReport;
+  ecoScore?: EcoScoreBreakdown;
+  overrideTurn?: number;
   error?: {
     line: number;
     message: string;
@@ -243,6 +389,16 @@ export interface RunResult {
   outcomeReason?: string;
 }
 
+export interface ModeProgressRecord {
+  completed: boolean;
+  bestScore?: number;
+  bestSteps?: number;
+  bestEnergy?: number;
+  bestGhost?: GhostStep[];
+  passedSummary?: string;
+  updatedAt?: string;
+}
+
 export interface LevelProgress {
   completed: boolean;
   hardcoreCompleted?: boolean;
@@ -251,6 +407,8 @@ export interface LevelProgress {
   bestLines: number | null;
   bestEnergy: number | null;
   bestGhost?: GhostStep[];
+  /** Per-mode completion badges & records (Bug Hunt, Fault, Autograder, Duel, RC, Eco). */
+  modeRecords?: Partial<Record<GameModeId, ModeProgressRecord>>;
 }
 
 export interface UserProfile {

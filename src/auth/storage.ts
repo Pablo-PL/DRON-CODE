@@ -1,4 +1,4 @@
-import { GhostStep, LanguageId, LevelProgress, UserProfile } from '../types';
+import { GameModeId, GhostStep, LanguageId, LevelProgress, ModeProgressRecord, UserProfile } from '../types';
 
 const STORAGE_USERS_KEY = 'droncode_users_v1';
 const STORAGE_SESSION_KEY = 'droncode_session_v1';
@@ -142,6 +142,12 @@ export interface AuthStorageAdapter {
     steps: number,
     lines: number,
     extra?: ProgressExtra
+  ): UserProfile | null;
+  saveModeProgress(
+    username: string,
+    levelId: string,
+    mode: GameModeId,
+    record: ModeProgressRecord
   ): UserProfile | null;
   saveCodeDraft(username: string, levelId: string, lang: LanguageId, code: string): void;
   setPreferredLanguage(username: string, lang: LanguageId): void;
@@ -328,6 +334,75 @@ export class LocalAuthStorage implements AuthStorageAdapter {
       bestLines: prev.bestLines === null ? lines : Math.min(prev.bestLines, lines),
       bestEnergy: prev.bestEnergy === null || prev.bestEnergy === undefined ? energy : Math.min(prev.bestEnergy, energy),
       bestGhost: nextGhost,
+      modeRecords: prev.modeRecords,
+    };
+
+    this.writeUsers(users);
+    return rec.profile;
+  }
+
+  saveModeProgress(
+    username: string,
+    levelId: string,
+    mode: GameModeId,
+    record: ModeProgressRecord
+  ): UserProfile | null {
+    const key = username.toLowerCase();
+    const users = this.readUsers();
+    const rec = users[key];
+    if (!rec) return null;
+
+    const prev: LevelProgress = rec.profile.progress[levelId] ?? {
+      completed: false,
+      hardcoreCompleted: false,
+      stars: 0,
+      bestSteps: null,
+      bestLines: null,
+      bestEnergy: null,
+    };
+
+    const prevMode = prev.modeRecords?.[mode];
+    const improvedScore =
+      record.bestScore !== undefined &&
+      (prevMode?.bestScore === undefined || record.bestScore >= prevMode.bestScore);
+    const improvedSteps =
+      record.bestSteps !== undefined &&
+      (prevMode?.bestSteps === undefined || record.bestSteps <= prevMode.bestSteps);
+
+    const mergedMode: ModeProgressRecord = {
+      completed: Boolean(prevMode?.completed || record.completed),
+      bestScore:
+        record.bestScore !== undefined
+          ? prevMode?.bestScore === undefined
+            ? record.bestScore
+            : Math.max(prevMode.bestScore, record.bestScore)
+          : prevMode?.bestScore,
+      bestSteps:
+        record.bestSteps !== undefined
+          ? prevMode?.bestSteps === undefined
+            ? record.bestSteps
+            : Math.min(prevMode.bestSteps, record.bestSteps)
+          : prevMode?.bestSteps,
+      bestEnergy:
+        record.bestEnergy !== undefined
+          ? prevMode?.bestEnergy === undefined
+            ? record.bestEnergy
+            : Math.min(prevMode.bestEnergy, record.bestEnergy)
+          : prevMode?.bestEnergy,
+      bestGhost:
+        record.bestGhost && record.bestGhost.length > 0 && (improvedScore || improvedSteps || !prevMode?.bestGhost)
+          ? record.bestGhost
+          : prevMode?.bestGhost,
+      passedSummary: record.passedSummary ?? prevMode?.passedSummary,
+      updatedAt: new Date().toISOString(),
+    };
+
+    rec.profile.progress[levelId] = {
+      ...prev,
+      modeRecords: {
+        ...(prev.modeRecords ?? {}),
+        [mode]: mergedMode,
+      },
     };
 
     this.writeUsers(users);
@@ -438,11 +513,47 @@ export class LocalAuthStorage implements AuthStorageAdapter {
         return { ok: false, error: 'Plik zapisu nie zawiera danych postępu DronLab.' };
       }
 
-      // Merge progress keeping highest stars / lowest steps / lines / energy
+      // Merge progress keeping highest stars / lowest steps / lines / energy + per-mode records
       if (parsed.progress && typeof parsed.progress === 'object') {
         for (const [lvlId, incoming] of Object.entries(parsed.progress)) {
           if (!incoming || typeof incoming !== 'object') continue;
           const prev = rec.profile.progress[lvlId];
+          const mergedModes: LevelProgress['modeRecords'] = {
+            ...(prev?.modeRecords ?? {}),
+          };
+          if (incoming.modeRecords && typeof incoming.modeRecords === 'object') {
+            for (const [mKey, mRec] of Object.entries(incoming.modeRecords)) {
+              if (!mRec || typeof mRec !== 'object') continue;
+              const modeId = mKey as GameModeId;
+              const existingM = mergedModes[modeId];
+              mergedModes[modeId] = {
+                completed: Boolean(existingM?.completed || mRec.completed),
+                bestScore:
+                  typeof mRec.bestScore === 'number'
+                    ? existingM?.bestScore === undefined
+                      ? mRec.bestScore
+                      : Math.max(existingM.bestScore, mRec.bestScore)
+                    : existingM?.bestScore,
+                bestSteps:
+                  typeof mRec.bestSteps === 'number'
+                    ? existingM?.bestSteps === undefined
+                      ? mRec.bestSteps
+                      : Math.min(existingM.bestSteps, mRec.bestSteps)
+                    : existingM?.bestSteps,
+                bestEnergy:
+                  typeof mRec.bestEnergy === 'number'
+                    ? existingM?.bestEnergy === undefined
+                      ? mRec.bestEnergy
+                      : Math.min(existingM.bestEnergy, mRec.bestEnergy)
+                    : existingM?.bestEnergy,
+                bestGhost: existingM?.bestGhost ?? (Array.isArray(mRec.bestGhost) ? mRec.bestGhost : undefined),
+                passedSummary: mRec.passedSummary ?? existingM?.passedSummary,
+                updatedAt: mRec.updatedAt ?? existingM?.updatedAt,
+              };
+            }
+          }
+          const finalModes = Object.keys(mergedModes).length > 0 ? mergedModes : undefined;
+
           if (!prev) {
             rec.profile.progress[lvlId] = {
               completed: Boolean(incoming.completed),
@@ -452,6 +563,7 @@ export class LocalAuthStorage implements AuthStorageAdapter {
               bestLines: typeof incoming.bestLines === 'number' ? incoming.bestLines : null,
               bestEnergy: typeof incoming.bestEnergy === 'number' ? incoming.bestEnergy : null,
               bestGhost: Array.isArray(incoming.bestGhost) ? incoming.bestGhost : undefined,
+              modeRecords: finalModes,
             };
           } else {
             rec.profile.progress[lvlId] = {
@@ -477,6 +589,7 @@ export class LocalAuthStorage implements AuthStorageAdapter {
                     : Math.min(prev.bestEnergy, incoming.bestEnergy)
                   : prev.bestEnergy,
               bestGhost: prev.bestGhost ?? (Array.isArray(incoming.bestGhost) ? incoming.bestGhost : undefined),
+              modeRecords: finalModes,
             };
           }
         }

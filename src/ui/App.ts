@@ -1,9 +1,16 @@
 import {
+  AutograderCaseResult,
+  AutograderReport,
   CameraMode,
+  DuelKind,
+  DuelReport,
+  EcoScoreBreakdown,
   ExecutionOptions,
+  GameModeId,
   LanguageId,
   LevelDef,
   RunResult,
+  SensorFaultRule,
   SimEvent,
   UiMode,
   UserProfile,
@@ -22,8 +29,16 @@ import { CodeEditor } from './CodeEditor';
 import { BlockEditor } from './BlockEditor';
 import { TimelineBar } from './TimelineBar';
 import { LevelEditorModal } from './LevelEditor';
+import { ModePanel } from './ModePanel';
 import { authStorage } from '../auth/storage';
 import { soundEngine } from '../audio/soundEngine';
+import { GAME_MODES, getBugHuntChallenge } from '../modes/catalog';
+import { FaultPresetId, getFaultRulesForLevel } from '../modes/faults';
+import { runAutograder } from '../modes/autograder';
+import { getDefaultRivalScript, runDuelRace, runDuelRelay } from '../modes/duel';
+import { actionsToCode, RCAction, RCSession } from '../modes/rcRecorder';
+import { computeEcoScore, getParGhostTrace } from '../modes/ecoScore';
+import { runBuiltInRegressionSuite } from '../modes/regressionRunner';
 
 type InfoTab = 'brief' | 'api' | 'hint';
 type DebugTab = 'console' | 'vars';
@@ -72,6 +87,7 @@ export class DronGameApp {
   private user: UserProfile | null = null;
   private currentLevel: LevelDef = CAMPAIGN_LEVELS[0];
   private currentLang: LanguageId = 'python';
+  private activeMode: GameModeId = 'campaign';
   private worldTheme: WorldThemeId = readSavedTheme();
   private uiMode: UiMode = readSavedUiMode();
   private classroomMode = readSavedClassroom();
@@ -80,11 +96,27 @@ export class DronGameApp {
   private cameraMode: CameraMode = 'orbit';
   private sandboxLimitMult = 1;
 
+  // Mode-specific runtime state
+  private bugHuntOriginalCode = '';
+  private faultPreset: FaultPresetId = 'auto';
+  private activeFaults: SensorFaultRule[] = [];
+  private lastFaultStats: { triggered: number; mitigated: number } | undefined;
+  private autograderReport: AutograderReport | null = null;
+  private activeAutograderCaseId: string | null = null;
+  private duelKind: DuelKind = 'race';
+  private rivalScript = '';
+  private lastDuelReport: DuelReport | null = null;
+  private rcSession: RCSession | null = null;
+  private rcPrefixEvents: SimEvent[] = [];
+  private rcLastStatus = '';
+  private lastEcoScore: EcoScoreBreakdown | null = null;
+
   private scene!: DroneScene;
   private editor!: CodeEditor;
   private blockEditor!: BlockEditor;
   private timeline!: TimelineBar;
   private levelEditor!: LevelEditorModal;
+  private modePanel!: ModePanel;
 
   private lastRunResult: RunResult | null = null;
   private initialRunSnap: WorldSnapshot | null = null;
@@ -105,7 +137,9 @@ export class DronGameApp {
   private editorOpenBtnEl!: HTMLButtonElement;
   private classroomBtnEl!: HTMLButtonElement;
   private rankingBtnEl!: HTMLButtonElement;
+  private testSuiteBtnEl!: HTMLButtonElement;
   private langBtns = new Map<LanguageId, HTMLButtonElement>();
+  private modeBtns = new Map<GameModeId, HTMLButtonElement>();
   private soundBtnEl!: HTMLButtonElement;
   private modeBtnEl!: HTMLButtonElement;
   private themeSelectEl!: HTMLSelectElement;
@@ -152,6 +186,8 @@ export class DronGameApp {
   private campaignBodyEl!: HTMLElement;
   private rankingBackdropEl!: HTMLElement;
   private rankingBodyEl!: HTMLElement;
+  private testsBackdropEl!: HTMLElement;
+  private testsBodyEl!: HTMLElement;
   private authOverlayEl!: HTMLElement;
   private authErrorEl!: HTMLElement;
   private authUsernameInput!: HTMLInputElement;
@@ -172,6 +208,12 @@ export class DronGameApp {
     this.syncClassroomUI();
     this.syncHardcoreUI();
     this.syncCameraUI();
+
+    // Expose regression suite runner on window for DevTools console verification
+    if (typeof window !== 'undefined') {
+      (window as unknown as { dronLabRunTests?: typeof runBuiltInRegressionSuite }).dronLabRunTests =
+        runBuiltInRegressionSuite;
+    }
 
     const sharedFromHash = this.tryReadHashLevel();
     const existing = authStorage.getCurrentUser();
@@ -227,6 +269,7 @@ export class DronGameApp {
         <div class="topbar-group topbar-user">
           <button id="btn-classroom-mode" class="btn-subtle" type="button" title="Tryb Lekcja / Klasa: ukrywa podpowiedzi i pokazuje kryteria oceny">Klasa</button>
           <button id="btn-ranking-modal" class="btn-subtle" type="button" title="Code Golf, ranking lokalny oraz eksport/import zapisu">Ranking</button>
+          <button id="btn-test-suite" class="btn-subtle" type="button" title="Uruchom wbudowany pakiet testów regresyjnych">Testy</button>
           <button id="btn-ui-mode" class="btn-subtle btn-with-icon" type="button" title="Przełącz motyw jasny i ciemny"></button>
           <button id="btn-sound-toggle" class="btn-subtle btn-with-icon" type="button" title="Włącz lub wycisz dźwięk drona"></button>
           <span class="topbar-sep" aria-hidden="true"></span>
@@ -238,6 +281,23 @@ export class DronGameApp {
 
       <main class="workspace" id="workspace">
         <section class="pane-left" id="pane-left" aria-label="Edytor kodu i opis misji">
+          <nav class="mode-bar" id="mode-bar" aria-label="Wybór trybu gry">
+            ${GAME_MODES.map(
+              (m) => `
+              <button
+                id="mode-btn-${m.id}"
+                class="mode-btn${m.id === 'campaign' ? ' is-active' : ''}"
+                data-game-mode="${m.id}"
+                type="button"
+                title="${this.escapeHtml(m.summary)}"
+              >
+                <span class="mode-btn-label">${m.shortLabel}</span>
+                <span class="mode-btn-dot" aria-hidden="true"></span>
+              </button>
+            `
+            ).join('')}
+          </nav>
+
           <div class="info-panel" id="info-panel">
             <div class="info-tabs-bar">
               <div class="info-tabs" role="tablist">
@@ -269,6 +329,8 @@ export class DronGameApp {
               </div>
             </div>
           </div>
+
+          <div id="mode-panel-host"></div>
 
           <div class="editor-host" id="editor-host"></div>
 
@@ -388,6 +450,16 @@ export class DronGameApp {
         </div>
       </div>
 
+      <div class="modal-backdrop" id="tests-backdrop">
+        <div class="campaign-modal" role="dialog" aria-modal="true" aria-label="Wbudowany pakiet testów regresyjnych">
+          <div class="modal-head">
+            <h2>Testy pakietu DronLab (regresja i tryby gry)</h2>
+            <button id="btn-close-tests" class="modal-close" type="button" aria-label="Zamknij">×</button>
+          </div>
+          <div class="campaign-body" id="tests-body"></div>
+        </div>
+      </div>
+
       <div class="auth-overlay" id="auth-overlay">
         <div class="auth-card" role="dialog" aria-modal="true" aria-label="Logowanie do DronLab">
           <div class="auth-head">
@@ -425,8 +497,12 @@ export class DronGameApp {
     this.editorOpenBtnEl = this.root.querySelector('#btn-open-editor')!;
     this.classroomBtnEl = this.root.querySelector('#btn-classroom-mode')!;
     this.rankingBtnEl = this.root.querySelector('#btn-ranking-modal')!;
+    this.testSuiteBtnEl = this.root.querySelector('#btn-test-suite')!;
     for (const l of LANGUAGES) {
       this.langBtns.set(l.id, this.root.querySelector(`#lang-btn-${l.id}`)!);
+    }
+    for (const m of GAME_MODES) {
+      this.modeBtns.set(m.id, this.root.querySelector(`#mode-btn-${m.id}`)!);
     }
     this.soundBtnEl = this.root.querySelector('#btn-sound-toggle')!;
     this.modeBtnEl = this.root.querySelector('#btn-ui-mode')!;
@@ -474,6 +550,8 @@ export class DronGameApp {
     this.campaignBodyEl = this.root.querySelector('#campaign-body')!;
     this.rankingBackdropEl = this.root.querySelector('#ranking-backdrop')!;
     this.rankingBodyEl = this.root.querySelector('#ranking-body')!;
+    this.testsBackdropEl = this.root.querySelector('#tests-backdrop')!;
+    this.testsBodyEl = this.root.querySelector('#tests-body')!;
     this.authOverlayEl = this.root.querySelector('#auth-overlay')!;
     this.authErrorEl = this.root.querySelector('#auth-error')!;
     this.authUsernameInput = this.root.querySelector('#auth-username')!;
@@ -515,13 +593,50 @@ export class DronGameApp {
       },
     });
 
+    const modePanelHost = this.root.querySelector<HTMLElement>('#mode-panel-host')!;
+    this.modePanel = new ModePanel(modePanelHost, {
+      onLoadBugHuntCode: () => this.loadBugHuntStarterIntoEditor(),
+      onFaultPresetChange: (preset) => {
+        this.faultPreset = preset;
+        this.activeFaults = getFaultRulesForLevel(this.currentLevel, preset);
+        this.lastFaultStats = undefined;
+        this.renderModePanel();
+        soundEngine.playUiClick();
+      },
+      onAutograderPreviewCase: (testCase) => this.previewAutograderCase(testCase),
+      onDuelKindChange: (kind) => {
+        this.duelKind = kind;
+        this.rivalScript = getDefaultRivalScript(this.currentLevel, kind);
+        this.lastDuelReport = null;
+        this.renderModePanel();
+        soundEngine.playUiClick();
+      },
+      onDuelRivalScriptChange: (code) => {
+        this.rivalScript = code;
+      },
+      onDuelResetBot: () => {
+        this.rivalScript = getDefaultRivalScript(this.currentLevel, this.duelKind);
+        this.renderModePanel();
+        soundEngine.playUiClick();
+      },
+      onRcAction: (action) => this.handleRcAction(action),
+      onRcTakeover: () => this.handleRcTakeoverFromCurrentTurn(),
+      onRcUndo: () => this.handleRcUndo(),
+      onRcReset: () => this.handleRcReset(),
+      onRcGenerateCode: () => this.handleRcGenerateCode(),
+    });
+
     const editorHost = this.root.querySelector<HTMLElement>('#editor-host')!;
     this.editor = new CodeEditor(editorHost, {
       onChange: (code) => {
-        if (this.user && this.currentLang !== 'blocks') {
+        // Never overwrite saved Campaign solution with Bug Hunt broken code edits
+        if (this.user && this.currentLang !== 'blocks' && this.activeMode !== 'bughunt') {
           authStorage.saveCodeDraft(this.user.username, this.currentLevel.id, this.currentLang, code);
         }
         this.scheduleSyntaxCheck();
+        if (this.activeMode === 'bughunt') {
+          this.renderModePanel();
+        }
       },
       onRunShortcut: () => this.runMission(false),
       onStepForward: () => this.handleStep(),
@@ -542,6 +657,10 @@ export class DronGameApp {
   private bindUIEvents(): void {
     for (const [langId, btn] of this.langBtns) {
       btn.addEventListener('click', () => this.selectLanguage(langId));
+    }
+
+    for (const [modeId, btn] of this.modeBtns) {
+      btn.addEventListener('click', () => this.selectGameMode(modeId));
     }
 
     this.soundBtnEl.addEventListener('click', () => {
@@ -633,6 +752,20 @@ export class DronGameApp {
       }
     });
 
+    // Built-in Regression Test Suite modal
+    this.testSuiteBtnEl.addEventListener('click', () => {
+      this.openTestSuiteModal();
+      soundEngine.playUiClick();
+    });
+    this.root.querySelector('#btn-close-tests')!.addEventListener('click', () => {
+      this.testsBackdropEl.classList.remove('is-open');
+    });
+    this.testsBackdropEl.addEventListener('click', (e) => {
+      if (e.target === this.testsBackdropEl) {
+        this.testsBackdropEl.classList.remove('is-open');
+      }
+    });
+
     // Tabbed Brief / API / Hint panel
     this.root.querySelectorAll<HTMLButtonElement>('[data-info-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -683,6 +816,10 @@ export class DronGameApp {
 
     // Reset code/blocks to template
     this.root.querySelector('#btn-reset-code')!.addEventListener('click', () => {
+      if (this.activeMode === 'bughunt') {
+        this.loadBugHuntStarterIntoEditor();
+        return;
+      }
       const template = this.getStarterSource(this.currentLevel, this.currentLang);
       this.setActiveEditorValue(template);
       if (this.user) {
@@ -732,11 +869,12 @@ export class DronGameApp {
       this.openAuthOverlay(true);
     });
 
-    // Global keyboard shortcuts (F10 step, Shift+F10 back, Esc close modals)
+    // Global keyboard shortcuts (F10 step, Shift+F10 back, Esc close modals, RC flight keys)
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         this.campaignBackdropEl.classList.remove('is-open');
         this.rankingBackdropEl.classList.remove('is-open');
+        this.testsBackdropEl.classList.remove('is-open');
         this.levelEditor.close();
         return;
       }
@@ -746,9 +884,43 @@ export class DronGameApp {
         e.preventDefault();
         if (e.shiftKey) this.handleStepBackward();
         else this.handleStep();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
         e.preventDefault();
         this.runMission(false);
+        return;
+      }
+
+      // Live RC / Teach-by-Demo flight controls when RC mode is active
+      if (this.activeMode === 'rc' && !this.authOverlayEl.classList.contains('is-open')) {
+        const keyMap: Record<string, RCAction> = {
+          ArrowUp: 'move',
+          w: 'move',
+          W: 'move',
+          ArrowLeft: 'turn_left',
+          a: 'turn_left',
+          A: 'turn_left',
+          ArrowRight: 'turn_right',
+          d: 'turn_right',
+          D: 'turn_right',
+          p: 'pickup',
+          P: 'pickup',
+          o: 'drop',
+          O: 'drop',
+          e: 'activate',
+          E: 'activate',
+          c: 'charge',
+          C: 'charge',
+          x: 'scan',
+          X: 'scan',
+          ' ': 'wait',
+        };
+        const act = keyMap[e.key];
+        if (act) {
+          e.preventDefault();
+          this.handleRcAction(act);
+        }
       }
     });
 
@@ -800,6 +972,7 @@ export class DronGameApp {
       this.selectInfoTab('brief');
     }
     this.renderRubric();
+    if (this.modePanel) this.renderModePanel();
   }
 
   private syncHardcoreUI(): void {
@@ -816,17 +989,36 @@ export class DronGameApp {
     });
   }
 
-  private syncGhostTrace(): void {
+  private getEffectiveGhostTrace(): { trace: import('../types').GhostStep[]; label: string } {
     const prog = this.user?.progress[this.currentLevel.id];
-    const hasGhost = Boolean(prog?.bestGhost && prog.bestGhost.length > 0);
+    const ecoGhost = prog?.modeRecords?.eco?.bestGhost;
+    if (this.activeMode === 'eco' && ecoGhost && ecoGhost.length > 0) {
+      return { trace: ecoGhost, label: 'Rekord Eco' };
+    }
+    if (prog?.bestGhost && prog.bestGhost.length > 0) {
+      return { trace: prog.bestGhost, label: 'Twój rekord' };
+    }
+    if (this.activeMode === 'eco') {
+      const par = getParGhostTrace(this.currentLevel);
+      if (par.length > 0) {
+        return { trace: par, label: 'Duch wzorcowy' };
+      }
+    }
+    return { trace: [], label: 'Brak' };
+  }
+
+  private syncGhostTrace(): void {
+    const { trace } = this.getEffectiveGhostTrace();
+    const hasGhost = trace.length > 0;
     this.ghostBtnEl.disabled = !hasGhost;
     if (!hasGhost) this.ghostEnabled = false;
-    this.ghostBtnEl.classList.toggle('is-active', this.ghostEnabled && hasGhost);
-    this.ghostBtnEl.setAttribute('aria-pressed', this.ghostEnabled && hasGhost ? 'true' : 'false');
+    const active = this.ghostEnabled && hasGhost;
+    this.ghostBtnEl.classList.toggle('is-active', active);
+    this.ghostBtnEl.setAttribute('aria-pressed', active ? 'true' : 'false');
     this.ghostBtnEl.title = hasGhost
       ? 'Pokaż / ukryj Ducha najlepszego przejazdu 3D'
       : 'Ukończ misję, aby nagrać Ducha najlepszego przejazdu';
-    this.scene.setGhostTrace(prog?.bestGhost ?? [], this.ghostEnabled && hasGhost);
+    this.scene.setGhostTrace(trace, active);
   }
 
   private renderRubric(): void {
@@ -1011,7 +1203,7 @@ export class DronGameApp {
 
   private selectLanguage(lang: LanguageId): void {
     if (this.currentLang === lang) return;
-    if (this.user) {
+    if (this.user && this.activeMode !== 'bughunt') {
       authStorage.saveCodeDraft(
         this.user.username,
         this.currentLevel.id,
@@ -1022,8 +1214,13 @@ export class DronGameApp {
     }
     this.currentLang = lang;
     this.syncLanguageUI();
-    this.loadEditorCodeForCurrentLevel();
+    if (this.activeMode === 'bughunt') {
+      this.loadBugHuntStarterIntoEditor();
+    } else {
+      this.loadEditorCodeForCurrentLevel();
+    }
     this.resetSimulation();
+    this.renderModePanel();
     soundEngine.playUiClick();
   }
 
@@ -1092,12 +1289,325 @@ export class DronGameApp {
     this.scheduleSyntaxCheck();
   }
 
+  // --- Game Mode Orchestration (7 Modes) ---
+
+  private syncModeBarUI(): void {
+    const modeRecs = this.user?.progress[this.currentLevel.id]?.modeRecords;
+    const campDone = Boolean(this.user?.progress[this.currentLevel.id]?.completed);
+    for (const [id, btn] of this.modeBtns) {
+      btn.classList.toggle('is-active', id === this.activeMode);
+      btn.setAttribute('aria-pressed', id === this.activeMode ? 'true' : 'false');
+      const done = id === 'campaign' ? campDone : Boolean(modeRecs?.[id]?.completed);
+      btn.classList.toggle('is-done', done);
+    }
+    this.hardcoreBtnEl.style.display = this.activeMode === 'campaign' ? '' : 'none';
+  }
+
+  private renderModePanel(): void {
+    if (!this.modePanel) return;
+    const { label: ecoGhostLabel } = this.getEffectiveGhostTrace();
+    const canTakeover = Boolean(
+      this.lastSnapshot &&
+        this.lastSnapshot.turn > 0 &&
+        (!this.rcSession || this.rcSession.getOverrideTurn() === undefined)
+    );
+    this.modePanel.render({
+      mode: this.activeMode,
+      level: this.currentLevel,
+      lang: this.currentLang,
+      classroomMode: this.classroomMode,
+      currentCode: this.getActiveEditorValue(),
+      bugHuntOriginalCode: this.bugHuntOriginalCode,
+      faultPreset: this.faultPreset,
+      activeFaults: this.activeFaults,
+      faultStats: this.lastFaultStats,
+      autograderReport: this.autograderReport,
+      activeAutograderCaseId: this.activeAutograderCaseId,
+      duelKind: this.duelKind,
+      rivalScript: this.rivalScript,
+      duelReport: this.lastDuelReport,
+      rcActionsCount: this.rcSession?.getActions().length ?? 0,
+      rcOverrideTurn: this.rcSession?.getOverrideTurn(),
+      rcCanTakeover: canTakeover,
+      rcLastStatus: this.rcLastStatus,
+      ecoScore: this.lastEcoScore,
+      ecoGhostLabel,
+    });
+  }
+
+  private selectGameMode(mode: GameModeId, silent = false): void {
+    const prevMode = this.activeMode;
+    this.activeMode = mode;
+    this.activeAutograderCaseId = null;
+    this.lastFaultStats = undefined;
+    this.lastDuelReport = null;
+    this.lastEcoScore = null;
+    this.hideOutcome();
+
+    // Restore saved Campaign code when leaving Bug Hunt
+    if (prevMode === 'bughunt' && mode !== 'bughunt') {
+      this.loadEditorCodeForCurrentLevel();
+    }
+
+    if (mode === 'bughunt') {
+      this.loadBugHuntStarterIntoEditor();
+    } else if (mode === 'fault') {
+      this.activeFaults = getFaultRulesForLevel(this.currentLevel, this.faultPreset);
+    } else if (mode === 'duel') {
+      this.duelKind = this.currentLevel.modeRules?.duelKind ?? this.duelKind;
+      this.rivalScript = getDefaultRivalScript(this.currentLevel, this.duelKind);
+      // Park cobalt rival drone visibly at start pad immediately
+      const baseSnap = new DroneSimulator(this.currentLevel).getSnapshot();
+      baseSnap.rival = {
+        x: this.currentLevel.start.x,
+        y: this.currentLevel.start.y,
+        dir: this.currentLevel.start.dir,
+        carryingId: null,
+        steps: 0,
+        finished: false,
+        crashed: false,
+      };
+      this.scene.loadLevel(this.currentLevel, baseSnap);
+      this.updateHud(baseSnap);
+    } else if (mode === 'rc') {
+      this.rcPrefixEvents = [];
+      this.rcSession = new RCSession(this.currentLevel);
+      this.rcLastStatus = 'Steruj strzałkami / WASD lub przyciskami, albo kliknij „Przejmij stery” po zatrzymaniu symulacji.';
+      const snap = this.rcSession.getSnapshot();
+      this.initialRunSnap = snap;
+      this.scene.loadLevel(this.currentLevel, snap);
+      this.timeline.setEvents([], -1);
+      this.updateHud(snap);
+    } else if (mode === 'eco') {
+      this.ghostEnabled = true;
+      this.syncGhostTrace();
+    }
+
+    if (mode !== 'duel' && mode !== 'rc') {
+      const snap = new DroneSimulator(this.currentLevel).getSnapshot();
+      this.initialRunSnap = snap;
+      this.scene.loadLevel(this.currentLevel, snap);
+      this.syncGhostTrace();
+      this.updateHud(snap);
+    }
+
+    if (mode !== 'campaign' && !this.infoCollapsed) {
+      this.setInfoCollapsed(true);
+    } else if (mode === 'campaign' && this.infoCollapsed) {
+      this.setInfoCollapsed(false);
+    }
+
+    this.syncModeBarUI();
+    this.renderModePanel();
+    if (!silent) {
+      soundEngine.playUiClick();
+      const meta = GAME_MODES.find((m) => m.id === mode);
+      if (meta) {
+        this.appendConsole('info', `Aktywny tryb: ${meta.label} — ${meta.objective}`);
+      }
+    }
+  }
+
+  private loadBugHuntStarterIntoEditor(): void {
+    if (this.currentLang === 'blocks') {
+      this.currentLang = 'python';
+      this.syncLanguageUI();
+    }
+    const ch = getBugHuntChallenge(this.currentLevel, this.currentLang);
+    this.bugHuntOriginalCode = ch.brokenCode;
+    this.setActiveEditorValue(ch.brokenCode);
+    this.scheduleSyntaxCheck();
+    this.renderModePanel();
+  }
+
+  private previewAutograderCase(testCase: AutograderCaseResult): void {
+    this.activeAutograderCaseId = testCase.id;
+    this.lastRunResult = testCase.runResult;
+    const initSnap = new DroneSimulator(testCase.levelVariant).getSnapshot();
+    this.initialRunSnap = initSnap;
+    this.scene.loadLevel(testCase.levelVariant, initSnap);
+    this.timeline.setEvents(testCase.runResult.events, -1);
+    this.isPlaying = true;
+    this.isPaused = false;
+    this.timeline.setPlaying(true);
+    this.updatePlaybackButtons();
+    soundEngine.startRotor();
+    this.scene.setSpeed(this.speed);
+    this.scene.playEvents(testCase.runResult.events, initSnap, false);
+    this.renderModePanel();
+  }
+
+  private handleRcAction(action: RCAction): void {
+    if (this.activeMode !== 'rc') return;
+    if (!this.rcSession) {
+      this.rcSession = new RCSession(this.currentLevel);
+    }
+    if (this.rcSession.isTerminated()) {
+      this.rcLastStatus = 'Lot RC zakończony — użyj „Cofnij”, „Reset RC” lub „Generuj kod”.';
+      this.renderModePanel();
+      return;
+    }
+
+    const res = this.rcSession.perform(action);
+    const combinedEvents = [...this.rcPrefixEvents, ...this.rcSession.getEvents()];
+    this.timeline.setEvents(combinedEvents, combinedEvents.length - 1);
+
+    for (const ev of res.events) {
+      soundEngine.playEvent(ev.type);
+      this.scene.playSingleLiveEvent(ev);
+    }
+
+    if (res.won) {
+      this.rcLastStatus = `Sukces RC (${this.rcSession.getActions().length} akcji)! Kliknij „Generuj kod”, aby zapisać algorytm.`;
+      if (this.user) {
+        const updated = authStorage.saveModeProgress(this.user.username, this.currentLevel.id, 'rc', {
+          completed: true,
+          bestSteps: res.snapshot.steps,
+          bestEnergy: res.snapshot.energyUsed,
+          passedSummary: `RC ${res.snapshot.steps} kr.`,
+        });
+        if (updated) {
+          this.user = updated;
+          this.syncModeBarUI();
+        }
+      }
+      this.appendConsole('success', this.rcLastStatus, res.snapshot.turn);
+    } else if (res.terminated) {
+      this.rcLastStatus = res.reason ?? 'Lot RC przerwany — kliknij Cofnij, aby cofnąć ostatni ruch.';
+      this.appendConsole('error', this.rcLastStatus, res.snapshot.turn);
+    } else {
+      this.rcLastStatus = `RC: ${action} (Tura ${res.snapshot.turn}, Poz (${res.snapshot.droneX},${res.snapshot.droneY})).`;
+    }
+    this.renderModePanel();
+  }
+
+  private handleRcTakeoverFromCurrentTurn(): void {
+    if (!this.lastSnapshot) return;
+    this.scene.pause();
+    soundEngine.stopRotor();
+    this.isPlaying = false;
+    this.isPaused = false;
+
+    const curIdx = this.scene.getCurrentEventIndex();
+    const prefix =
+      this.lastRunResult && curIdx >= 0 ? this.lastRunResult.events.slice(0, curIdx + 1) : [];
+    const baseSnap = curIdx >= 0 && prefix.length > 0 ? prefix[prefix.length - 1].snapshot : this.lastSnapshot;
+
+    this.rcPrefixEvents = prefix;
+    this.rcSession = new RCSession(this.currentLevel, baseSnap, baseSnap.turn);
+    this.rcLastStatus = `Przejęto stery od Tury ${baseSnap.turn}! Kontynuuj lot klawiaturą lub padem RC.`;
+    this.scene.applySnapshotImmediate(baseSnap);
+    this.timeline.setEvents(prefix, prefix.length - 1);
+    this.appendConsole('info', this.rcLastStatus, baseSnap.turn);
+    this.renderModePanel();
+    soundEngine.playUiClick();
+  }
+
+  private handleRcUndo(): void {
+    if (!this.rcSession) return;
+    const snap = this.rcSession.undo();
+    const combined = [...this.rcPrefixEvents, ...this.rcSession.getEvents()];
+    this.scene.stopPlayback();
+    this.scene.applySnapshotImmediate(snap);
+    this.timeline.setEvents(combined, combined.length - 1);
+    this.rcLastStatus = `Cofnięto krok (pozostało ${this.rcSession.getActions().length} akcji RC).`;
+    this.updateHud(snap);
+    this.renderModePanel();
+    soundEngine.playUiClick();
+  }
+
+  private handleRcReset(): void {
+    this.rcPrefixEvents = [];
+    this.rcSession = new RCSession(this.currentLevel);
+    const snap = this.rcSession.getSnapshot();
+    this.initialRunSnap = snap;
+    this.scene.loadLevel(this.currentLevel, snap);
+    this.timeline.setEvents([], -1);
+    this.rcLastStatus = 'Zresetowano nagranie RC do Tury 0.';
+    this.updateHud(snap);
+    this.renderModePanel();
+    soundEngine.playUiClick();
+  }
+
+  private handleRcGenerateCode(): void {
+    if (!this.rcSession) return;
+    const actions = this.rcSession.getActions();
+    if (actions.length === 0) return;
+    const generated = actionsToCode(actions, this.currentLang);
+    this.setActiveEditorValue(generated);
+    if (this.user) {
+      authStorage.saveCodeDraft(this.user.username, this.currentLevel.id, this.currentLang, generated);
+    }
+    this.scheduleSyntaxCheck();
+    this.rcLastStatus = `Wygenerowano szkic z ${actions.length} akcji (skompresowane pętle) do edytora!`;
+    this.appendConsole('success', this.rcLastStatus);
+    this.renderModePanel();
+    soundEngine.playBlockSnap();
+  }
+
+  private openTestSuiteModal(): void {
+    this.testsBackdropEl.classList.add('is-open');
+    this.runAndRenderTestSuite();
+  }
+
+  private runAndRenderTestSuite(): void {
+    const report = runBuiltInRegressionSuite();
+    const allOk = report.passed === report.total;
+    this.testsBodyEl.innerHTML = `
+      <div class="tests-summary-bar ${allOk ? 'is-ok' : 'is-err'}">
+        <div>
+          <strong>${allOk ? 'Wszystkie testy pakietu zaliczone' : 'Wykryto błędy regresji'}</strong>
+          <div class="tests-summary-sub">Wynik: ${report.passed}/${report.total} testów w ${report.durationMs} ms (dostępne też z konsoli: <code>window.dronLabRunTests()</code>)</div>
+        </div>
+        <button id="btn-rerun-tests" class="btn-outline" type="button">Uruchom ponownie</button>
+      </div>
+      <table class="ranking-table tests-table">
+        <thead>
+          <tr>
+            <th>Status</th>
+            <th>Obszar</th>
+            <th>Test</th>
+            <th>Szczegóły</th>
+            <th>Czas</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${report.results
+            .map(
+              (r) => `
+            <tr>
+              <td><span class="mp-chip ${r.passed ? 'is-ok' : 'is-err'}">${r.passed ? 'PASS' : 'FAIL'}</span></td>
+              <td><span class="mp-tag">${this.escapeHtml(r.category)}</span></td>
+              <td><strong>${this.escapeHtml(r.name)}</strong></td>
+              <td>${this.escapeHtml(r.detail)}</td>
+              <td>${r.ms} ms</td>
+            </tr>
+          `
+            )
+            .join('')}
+        </tbody>
+      </table>
+    `;
+    this.testsBodyEl.querySelector('#btn-rerun-tests')?.addEventListener('click', () => {
+      this.runAndRenderTestSuite();
+      soundEngine.playUiClick();
+    });
+  }
+
   loadLevel(level: LevelDef): void {
     this.currentLevel = level;
     this.lastRunResult = null;
     this.initialRunSnap = null;
     this.currentVariables = {};
     this.sandboxLimitMult = 1;
+    this.autograderReport = null;
+    this.activeAutograderCaseId = null;
+    this.lastFaultStats = undefined;
+    this.lastDuelReport = null;
+    this.lastEcoScore = null;
+    this.rcSession = null;
+    this.rcPrefixEvents = [];
+    this.rcLastStatus = '';
     this.isPlaying = false;
     this.isPaused = false;
     soundEngine.stopRotor();
@@ -1119,6 +1629,21 @@ export class DronGameApp {
     const snap = freshSim.getSnapshot();
     this.initialRunSnap = snap;
     this.scene.loadLevel(level, snap);
+
+    // Apply embedded modeRules defaultMode if loading a shared custom challenge
+    const targetMode: GameModeId = level.modeRules?.defaultMode ?? this.activeMode;
+    this.activeFaults = getFaultRulesForLevel(level, this.faultPreset);
+    this.duelKind = level.modeRules?.duelKind ?? this.duelKind;
+    this.rivalScript = getDefaultRivalScript(level, this.duelKind);
+
+    if (targetMode !== 'campaign') {
+      this.selectGameMode(targetMode, true);
+    } else {
+      this.activeMode = 'campaign';
+      this.syncModeBarUI();
+      this.renderModePanel();
+    }
+
     this.syncGhostTrace();
     this.timeline.setEvents([], -1);
     this.timeline.setPlaying(false);
@@ -1141,11 +1666,20 @@ export class DronGameApp {
       chapters.get(lvl.chapter)!.levels.push(lvl);
     }
 
+    const modeBadgeMap: [GameModeId, string][] = [
+      ['bughunt', 'BH'],
+      ['fault', 'AW'],
+      ['autograder', 'EG'],
+      ['duel', 'PJ'],
+      ['rc', 'RC'],
+      ['eco', 'EC'],
+    ];
+
     let html = `
       <div class="campaign-sandbox-bar">
         <div>
           <strong>Tryb Sandbox i Edytor Misji</strong>
-          <div class="campaign-sandbox-sub">Zbuduj własną planszę z laserami, wiatrem i bramami czasowymi lub edytuj bieżący poziom.</div>
+          <div class="campaign-sandbox-sub">Zbuduj własną planszę z laserami, wiatrem, bramami czasowymi oraz regułami trybów v3.</div>
         </div>
         <div class="campaign-sandbox-btns">
           <button id="btn-camp-new-sbx" class="btn-primary" type="button">Nowy Sandbox</button>
@@ -1167,10 +1701,14 @@ export class DronGameApp {
                 .join('');
               const isCurrent = lvl.id === this.currentLevel.id;
               const hcBadge = prog?.hardcoreCompleted ? `<span class="hc-mini-badge">HC</span>` : '';
+              const extraModeBadges = modeBadgeMap
+                .filter(([mId]) => prog?.modeRecords?.[mId]?.completed)
+                .map(([, code]) => `<span class="mode-mini-badge">${code}</span>`)
+                .join('');
               return `
                 <button class="level-card${isCurrent ? ' is-current' : ''}" data-level-id="${lvl.id}" type="button">
                   <div class="level-card-top">
-                    <span class="level-card-num">${lvl.number}${hcBadge}</span>
+                    <span class="level-card-num">${lvl.number}${hcBadge}${extraModeBadges}</span>
                     <span class="level-card-stars">${starsHtml}</span>
                   </div>
                   <div class="level-card-title">${lvl.title}</div>
@@ -1211,6 +1749,22 @@ export class DronGameApp {
       'min-energy': 'Min energii',
       hardcore: 'Hardcore',
     };
+
+    const modeRecs = this.user?.progress[this.currentLevel.id]?.modeRecords ?? {};
+    const modeCardsHtml = GAME_MODES.filter((m) => m.id !== 'campaign')
+      .map((m) => {
+        const rec = modeRecs[m.id];
+        const status = rec?.completed
+          ? rec.passedSummary ?? (rec.bestScore ? `${rec.bestScore} pkt` : 'Zaliczony')
+          : 'Nieukończony';
+        return `
+          <div class="mode-rec-card${rec?.completed ? ' is-done' : ''}">
+            <span class="mode-rec-name">${m.shortLabel}</span>
+            <strong>${this.escapeHtml(status)}</strong>
+          </div>
+        `;
+      })
+      .join('');
 
     const rowsHtml =
       entries.length > 0
@@ -1254,13 +1808,18 @@ export class DronGameApp {
 
     this.rankingBodyEl.innerHTML = `
       <div class="ranking-section">
+        <h3 class="chapter-heading">Rekordy trybów gry — Misja ${this.currentLevel.number}</h3>
+        <div class="mode-rec-grid">${modeCardsHtml}</div>
+      </div>
+
+      <div class="ranking-section">
         <h3 class="chapter-heading">Ranking lokalny — Misja ${this.currentLevel.number}: ${this.escapeHtml(this.currentLevel.title)}</h3>
         ${rowsHtml}
       </div>
 
       <div class="ranking-section save-io-box">
         <h3 class="chapter-heading">Zapis postępów (localStorage — eksport / import JSON)</h3>
-        <p class="save-io-sub">Przenieś swój postęp, kod i rekordy Ducha między komputerami lub wykonaj kopię zapasową przed lekcją.</p>
+        <p class="save-io-sub">Przenieś swój postęp, rekordy trybów gry, kod i rekordy Ducha między komputerami lub wykonaj kopię zapasową przed lekcją.</p>
         <div class="save-io-actions">
           <button id="btn-save-export" class="btn-outline" type="button">Eksportuj zapis (.json)</button>
           <button id="btn-save-import" class="btn-outline" type="button">Importuj z pola JSON</button>
@@ -1335,15 +1894,75 @@ export class DronGameApp {
     this.currentVariables = {};
 
     const source = this.getActiveEditorValue();
-    if (this.user) {
+    if (this.user && this.activeMode !== 'bughunt') {
       authStorage.saveCodeDraft(this.user.username, this.currentLevel.id, this.currentLang, source);
     }
 
     const opts = this.getExecutionOptions();
-    const result = this.hardcoreMode
-      ? executeHardcore(this.currentLang, source, this.currentLevel, opts)
-      : executeProgram(this.currentLang, source, this.currentLevel, opts);
+    let result: RunResult;
+    let sceneLevel: LevelDef = this.currentLevel;
+
+    if (this.activeMode === 'fault') {
+      this.activeFaults = getFaultRulesForLevel(this.currentLevel, this.faultPreset);
+      result = executeProgram(this.currentLang, source, this.currentLevel, {
+        ...opts,
+        faults: this.activeFaults,
+      });
+      this.lastFaultStats = result.faultStats;
+    } else if (this.activeMode === 'autograder') {
+      const report = runAutograder(this.currentLang, source, this.currentLevel, opts);
+      this.autograderReport = report;
+      const chosenCase = report.cases.find((c) => !c.success) ?? report.cases[0];
+      this.activeAutograderCaseId = chosenCase?.id ?? null;
+      sceneLevel = chosenCase?.levelVariant ?? this.currentLevel;
+      const baseRes = chosenCase?.runResult ?? executeProgram(this.currentLang, source, this.currentLevel, opts);
+      const allPassed = report.passed === report.total;
+      result = {
+        ...baseRes,
+        success: allPassed,
+        autograderReport: report,
+        outcomeReason: allPassed
+          ? `Egzamin zaliczony! ${report.passed}/${report.total} testów (ocena ${report.grade}).`
+          : `Autograder: ${report.passed}/${report.total} zaliczonych (ocena ${report.grade}). Podgląd wariantu: ${chosenCase?.label ?? ''}`,
+      };
+    } else if (this.activeMode === 'duel') {
+      const rivalCode = this.rivalScript.trim() || getDefaultRivalScript(this.currentLevel, this.duelKind);
+      result =
+        this.duelKind === 'relay'
+          ? runDuelRelay(this.currentLang, source, rivalCode, this.currentLevel, opts)
+          : runDuelRace(this.currentLang, source, rivalCode, this.currentLevel, opts);
+      this.lastDuelReport = result.duelReport ?? null;
+    } else if (this.activeMode === 'eco') {
+      const base = executeProgram(this.currentLang, source, this.currentLevel, opts);
+      const eco = computeEcoScore(base, this.currentLevel);
+      this.lastEcoScore = eco;
+      this.ghostEnabled = true;
+      this.syncGhostTrace();
+      result = {
+        ...base,
+        ecoScore: eco,
+        outcomeReason: base.success
+          ? `Eco / Time-Attack: ${eco.total} pkt (ocena ${eco.grade}, cel ${eco.targetScore} pkt, bonus ryzyka +${eco.riskBonus}).`
+          : base.outcomeReason,
+      };
+    } else if (this.activeMode === 'bughunt') {
+      result = executeProgram(this.currentLang, source, this.currentLevel, opts);
+      if (result.success) {
+        result = {
+          ...result,
+          outcomeReason: 'Księga Błędów zaliczona! Błąd został usunięty i dron dotarł do celu.',
+        };
+      }
+    } else {
+      // 'campaign' (default) or verifying generated code from 'rc'
+      result =
+        this.activeMode === 'campaign' && this.hardcoreMode
+          ? executeHardcore(this.currentLang, source, this.currentLevel, opts)
+          : executeProgram(this.currentLang, source, this.currentLevel, opts);
+    }
+
     this.lastRunResult = result;
+    this.renderModePanel();
 
     if (result.error && result.events.length === 0) {
       soundEngine.stopRotor();
@@ -1362,8 +1981,22 @@ export class DronGameApp {
       return;
     }
 
-    const initialSnap = new DroneSimulator(this.currentLevel).getSnapshot();
+    const initialSnap = new DroneSimulator(sceneLevel).getSnapshot();
+    if (this.activeMode === 'duel') {
+      initialSnap.rival = {
+        x: sceneLevel.start.x,
+        y: sceneLevel.start.y,
+        dir: sceneLevel.start.dir,
+        carryingId: null,
+        steps: 0,
+        finished: false,
+        crashed: false,
+      };
+    }
     this.initialRunSnap = initialSnap;
+    if (sceneLevel !== this.currentLevel) {
+      this.scene.loadLevel(sceneLevel, initialSnap);
+    }
     this.timeline.setEvents(result.events, -1);
 
     this.isPlaying = !stepOnce;
@@ -1414,6 +2047,7 @@ export class DronGameApp {
     }
     this.timeline.setPlaying(this.isPlaying);
     this.updatePlaybackButtons();
+    if (this.activeMode === 'rc') this.renderModePanel();
   }
 
   private handleStep(): void {
@@ -1457,6 +2091,9 @@ export class DronGameApp {
       this.currentVariables = {};
       this.updateHud(this.initialRunSnap);
     }
+    if (this.activeMode === 'rc') {
+      this.renderModePanel();
+    }
   }
 
   private resetSimulation(): void {
@@ -1470,7 +2107,23 @@ export class DronGameApp {
     this.setActiveEditorErrorLine(null);
     this.hideOutcome();
 
+    if (this.activeMode === 'rc') {
+      this.handleRcReset();
+      return;
+    }
+
     const snap = new DroneSimulator(this.currentLevel).getSnapshot();
+    if (this.activeMode === 'duel') {
+      snap.rival = {
+        x: this.currentLevel.start.x,
+        y: this.currentLevel.start.y,
+        dir: this.currentLevel.start.dir,
+        carryingId: null,
+        steps: 0,
+        finished: false,
+        crashed: false,
+      };
+    }
     this.initialRunSnap = snap;
     this.scene.applySnapshotImmediate(snap);
     this.timeline.setEvents([], -1);
@@ -1485,10 +2138,14 @@ export class DronGameApp {
   }
 
   private handleSimEventStart(ev: SimEvent, idx: number): void {
-    this.setActiveEditorLine(ev.line);
+    if (ev.actorId !== 'rival') {
+      this.setActiveEditorLine(ev.line);
+    }
     this.timeline.setActiveIndex(idx);
     this.currentVariables = ev.variables ?? {};
     soundEngine.playEvent(ev.type);
+
+    const actorTag = ev.actorId === 'rival' ? '[Rywal] ' : '';
 
     // Subtle telemetry audio alerts for low battery or imminent laser
     if (
@@ -1503,9 +2160,11 @@ export class DronGameApp {
     }
 
     if (ev.type === 'log' && ev.message) {
-      this.appendConsole('info', ev.message, ev.turn, idx);
+      this.appendConsole('info', `${actorTag}${ev.message}`, ev.turn, idx);
     } else if (ev.type === 'scan' && ev.message) {
-      this.appendConsole('info', ev.message, ev.turn, idx);
+      this.appendConsole('info', `${actorTag}${ev.message}`, ev.turn, idx);
+    } else if (ev.type === 'sensor_fault' && ev.message) {
+      this.appendConsole(ev.sensorFault?.mitigated ? 'info' : 'error', ev.message, ev.turn, idx);
     } else if (
       (ev.type === 'pickup' ||
         ev.type === 'drop' ||
@@ -1515,7 +2174,7 @@ export class DronGameApp {
         ev.type === 'gate_close') &&
       ev.message
     ) {
-      this.appendConsole('log', ev.message, ev.turn, idx);
+      this.appendConsole('log', `${actorTag}${ev.message}`, ev.turn, idx);
     } else if (
       ev.type === 'crash' ||
       ev.type === 'cargo_damaged' ||
@@ -1523,14 +2182,16 @@ export class DronGameApp {
       ev.type === 'battery_empty' ||
       ev.type === 'incomplete'
     ) {
-      this.setActiveEditorErrorLine(ev.line);
+      if (ev.actorId !== 'rival') {
+        this.setActiveEditorErrorLine(ev.line);
+      }
       const loc = this.currentLang === 'blocks' ? `Klocek #${ev.line}` : `Linia ${ev.line}`;
-      this.appendConsole('error', `${loc}: ${ev.message ?? 'Błąd symulacji.'}`, ev.turn, idx);
+      this.appendConsole('error', `${actorTag}${loc}: ${ev.message ?? 'Błąd symulacji.'}`, ev.turn, idx);
       if (ev.hint) {
         this.appendConsole('info', `Wskazówka: ${ev.hint}`, ev.turn, idx);
       }
     } else if (ev.type === 'victory') {
-      this.appendConsole('success', ev.message ?? 'Misja zaliczona.', ev.turn, idx);
+      this.appendConsole('success', `${actorTag}${ev.message ?? 'Misja zaliczona.'}`, ev.turn, idx);
     }
 
     if (this.activeDebugTab === 'vars') {
@@ -1556,26 +2217,63 @@ export class DronGameApp {
       }
     }
 
-    if (res.success && this.user) {
-      const updated = authStorage.saveProgress(
-        this.user.username,
-        this.currentLevel.id,
-        res.starsEarned,
-        res.stepsUsed,
-        res.codeLines,
-        {
-          energyUsed: res.energyUsed,
-          ghostTrace: res.ghostTrace,
-          hardcore: this.hardcoreMode,
+    if (this.user) {
+      if (this.activeMode === 'campaign' && res.success) {
+        const updated = authStorage.saveProgress(
+          this.user.username,
+          this.currentLevel.id,
+          res.starsEarned,
+          res.stepsUsed,
+          res.codeLines,
+          {
+            energyUsed: res.energyUsed,
+            ghostTrace: res.ghostTrace,
+            hardcore: this.hardcoreMode,
+          }
+        );
+        if (updated) {
+          this.user = updated;
+          this.updateUserHeader();
+          this.syncGhostTrace();
         }
-      );
-      if (updated) {
-        this.user = updated;
-        this.updateUserHeader();
-        this.syncGhostTrace();
+      } else if (this.activeMode !== 'campaign' && res.success) {
+        let passedSummary = `${res.stepsUsed} kr.`;
+        let bestScore: number | undefined;
+        if (this.activeMode === 'autograder' && res.autograderReport) {
+          passedSummary = `Ocena ${res.autograderReport.grade} (${res.autograderReport.passed}/${res.autograderReport.total})`;
+          bestScore = res.autograderReport.scorePct;
+        } else if (this.activeMode === 'eco' && res.ecoScore) {
+          passedSummary = `${res.ecoScore.total} pkt (${res.ecoScore.grade})`;
+          bestScore = res.ecoScore.total;
+        } else if (this.activeMode === 'duel' && res.duelReport) {
+          passedSummary = this.duelKind === 'relay' ? 'Sztafeta OK' : `Wygrana ${res.stepsUsed} kr.`;
+        } else if (this.activeMode === 'fault' && res.faultStats) {
+          passedSummary = `Ominięto ${res.faultStats.mitigated} awarii`;
+        } else if (this.activeMode === 'bughunt') {
+          passedSummary = 'Naprawiony';
+        }
+        const updated = authStorage.saveModeProgress(
+          this.user.username,
+          this.currentLevel.id,
+          this.activeMode,
+          {
+            completed: true,
+            bestScore,
+            bestSteps: res.stepsUsed,
+            bestEnergy: res.energyUsed,
+            bestGhost: this.activeMode === 'eco' ? res.ghostTrace : undefined,
+            passedSummary,
+          }
+        );
+        if (updated) {
+          this.user = updated;
+          this.syncGhostTrace();
+        }
       }
+      this.syncModeBarUI();
     }
 
+    this.renderModePanel();
     this.showOutcome(res);
   }
 
@@ -1704,13 +2402,18 @@ export class DronGameApp {
       .map((n) => `<span class="outcome-star${n <= result.starsEarned ? ' is-earned' : ''}">★</span>`)
       .join('');
 
-    const winDetail =
+    const defaultWinDetail =
       result.starsEarned === 3
         ? 'Pełna liczba gwiazdek za optymalną trasę i zwięzły program.'
         : result.starsEarned === 2
         ? 'Cel osiągnięty. Skróć program, aby zdobyć trzecią gwiazdkę.'
         : 'Cel osiągnięty. Zoptymalizuj trasę i liczbę instrukcji.';
-    const outcomeCopy = result.success ? winDetail : (result.outcomeReason ?? '');
+    const outcomeCopy =
+      this.activeMode !== 'campaign' && result.outcomeReason
+        ? result.outcomeReason
+        : result.success
+        ? defaultWinDetail
+        : result.outcomeReason ?? '';
 
     const hcHtml = result.hardcoreSummary
       ? `<div class="hc-summary">${result.hardcoreSummary
@@ -1719,6 +2422,16 @@ export class DronGameApp {
               `<span class="hc-var-chip ${v.success ? 'is-ok' : 'is-fail'}">W${v.variant + 1}: ${v.success ? 'OK' : 'BŁĄD'}</span>`
           )
           .join('')}</div>`
+      : '';
+
+    const modeBadgeHtml = result.autograderReport
+      ? `<span class="hc-var-chip ${result.success ? 'is-ok' : 'is-fail'}">Egzamin ${result.autograderReport.passed}/${result.autograderReport.total} (${result.autograderReport.grade})</span>`
+      : result.ecoScore
+      ? `<span class="hc-var-chip ${result.ecoScore.beatTarget ? 'is-ok' : 'is-fail'}">Eco ${result.ecoScore.total} pkt (${result.ecoScore.grade})</span>`
+      : result.duelReport
+      ? `<span class="hc-var-chip ${result.success ? 'is-ok' : 'is-fail'}">${result.duelReport.kind === 'relay' ? 'Sztafeta' : 'Pojedynek'}</span>`
+      : result.faultStats
+      ? `<span class="hc-var-chip ${result.success ? 'is-ok' : 'is-fail'}">Awarie: ${result.faultStats.mitigated}/${result.faultStats.triggered}</span>`
       : '';
 
     const diagHtml =
@@ -1739,7 +2452,8 @@ export class DronGameApp {
           <strong class="outcome-title ${result.success ? 'is-win' : 'is-fail'}">
             ${result.success ? 'Misja ukończona' : 'Przerwano lot'}
           </strong>
-          <span class="outcome-stars">${starsHtml}</span>
+          ${this.activeMode === 'campaign' ? `<span class="outcome-stars">${starsHtml}</span>` : ''}
+          ${modeBadgeHtml}
           <span class="outcome-stat">Kroki: ${result.stepsUsed}/${this.currentLevel.stars.maxSteps}</span>
           <span class="outcome-stat">${unitLabel}: ${result.codeLines}/${this.currentLevel.stars.maxLines}</span>
           <span class="outcome-stat">Energia: ${result.energyUsed}</span>

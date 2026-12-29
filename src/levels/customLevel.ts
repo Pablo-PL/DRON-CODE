@@ -1,4 +1,18 @@
-import { Direction, LaserDef, LevelDef, PackageDef, SwitchGateLink, WindZoneDef } from '../types';
+import {
+  AutograderCaseDef,
+  Direction,
+  DuelKind,
+  FaultKind,
+  FaultSensorName,
+  GameModeId,
+  LaserDef,
+  LevelDef,
+  ModeRulesDef,
+  PackageDef,
+  SensorFaultRule,
+  SwitchGateLink,
+  WindZoneDef,
+} from '../types';
 
 export const DEFAULT_CUSTOM_STARTER: LevelDef['starterCode'] = {
   python: `# Tryb Sandbox / Własna misja\n# Testuj skrypty z podglądem (x, y, dir)\nwhile not drone.at_goal():\n    if drone.on_scan_zone():\n        drone.scan()\n    if drone.front_clear():\n        drone.move()\n    else:\n        drone.turn_right()\n`,
@@ -43,8 +57,122 @@ export function createDefaultSandboxLevel(title = 'Sandbox — Własna Misja'): 
   };
 }
 
+const VALID_MODES = new Set<GameModeId>([
+  'campaign',
+  'bughunt',
+  'fault',
+  'autograder',
+  'duel',
+  'rc',
+  'eco',
+]);
+const VALID_FAULT_SENSORS = new Set<FaultSensorName>([
+  'front_clear',
+  'right_clear',
+  'left_clear',
+  'laser_ahead',
+  'scan',
+]);
+const VALID_FAULT_KINDS = new Set<FaultKind>([
+  'transient_false',
+  'transient_true',
+  'inverted_glitch',
+  'scan_delay',
+]);
+
+function sanitizeFaultRules(raw: unknown): SensorFaultRule[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: SensorFaultRule[] = [];
+  for (let i = 0; i < raw.length && out.length < 12; i++) {
+    const r = raw[i] as Partial<SensorFaultRule> | null;
+    if (!r || typeof r !== 'object') continue;
+    const sensor = VALID_FAULT_SENSORS.has(r.sensor as FaultSensorName)
+      ? (r.sensor as FaultSensorName)
+      : 'front_clear';
+    const kind = VALID_FAULT_KINDS.has(r.kind as FaultKind)
+      ? (r.kind as FaultKind)
+      : 'transient_false';
+    out.push({
+      id: String(r.id || `flt-${i + 1}`),
+      sensor,
+      kind,
+      startTurn: Math.max(0, Math.min(50, Math.trunc(Number(r.startTurn) || 0))),
+      everyNTurns: Math.max(1, Math.min(20, Math.trunc(Number(r.everyNTurns) || 2))),
+      clearsOnRecheck: r.clearsOnRecheck !== false,
+      description: String(r.description || `Zakłócenie ${sensor}`),
+    });
+  }
+  return out.length ? out : undefined;
+}
+
+function sanitizeModeRules(raw: unknown): ModeRulesDef | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const rules: ModeRulesDef = {};
+  if (typeof obj.defaultMode === 'string' && VALID_MODES.has(obj.defaultMode as GameModeId)) {
+    rules.defaultMode = obj.defaultMode as GameModeId;
+  }
+  if (typeof obj.bugHuntTitle === 'string' && obj.bugHuntTitle.trim()) {
+    rules.bugHuntTitle = obj.bugHuntTitle.trim().slice(0, 80);
+  }
+  if (typeof obj.bugHuntHint === 'string' && obj.bugHuntHint.trim()) {
+    rules.bugHuntHint = obj.bugHuntHint.trim().slice(0, 260);
+  }
+  if (obj.bugHuntCode && typeof obj.bugHuntCode === 'object') {
+    const bhc = obj.bugHuntCode as Record<string, unknown>;
+    const cleanCode: ModeRulesDef['bugHuntCode'] = {};
+    for (const k of ['python', 'c', 'java', 'javascript'] as const) {
+      if (typeof bhc[k] === 'string' && bhc[k].trim()) {
+        cleanCode[k] = bhc[k].slice(0, 4000);
+      }
+    }
+    if (Object.keys(cleanCode).length > 0) rules.bugHuntCode = cleanCode;
+  }
+  const faults = sanitizeFaultRules(obj.faults);
+  if (faults) rules.faults = faults;
+
+  if (Array.isArray(obj.autograderCases)) {
+    const cases: AutograderCaseDef[] = [];
+    for (let i = 0; i < obj.autograderCases.length && cases.length < 10; i++) {
+      const c = obj.autograderCases[i] as Partial<AutograderCaseDef> | null;
+      if (!c || typeof c !== 'object') continue;
+      cases.push({
+        id: String(c.id || `case-${i + 1}`),
+        label: String(c.label || `Test #${i + 1}`).slice(0, 64),
+        hidden: Boolean(c.hidden),
+        laserPhaseShift: typeof c.laserPhaseShift === 'number' ? Math.trunc(c.laserPhaseShift) : undefined,
+        batteryDelta: typeof c.batteryDelta === 'number' ? Math.trunc(c.batteryDelta) : undefined,
+        gateDurationDelta: typeof c.gateDurationDelta === 'number' ? Math.trunc(c.gateDurationDelta) : undefined,
+        extraWinds: Array.isArray(c.extraWinds)
+          ? c.extraWinds.map((w) => ({
+              x: Math.trunc(Number(w.x) || 1),
+              y: Math.trunc(Number(w.y) || 1),
+              dir: ((((Math.trunc(Number(w.dir) || 0) % 4) + 4) % 4) as Direction),
+              mode: w.mode === 'drain' ? 'drain' : 'push',
+            }))
+          : undefined,
+        faults: sanitizeFaultRules(c.faults),
+        maxStepsOverride: typeof c.maxStepsOverride === 'number' ? Math.max(4, Math.trunc(c.maxStepsOverride)) : undefined,
+      });
+    }
+    if (cases.length > 0) rules.autograderCases = cases;
+  }
+
+  if (obj.duelKind === 'race' || obj.duelKind === 'relay') {
+    rules.duelKind = obj.duelKind as DuelKind;
+  }
+  if (typeof obj.rivalScript === 'string' && obj.rivalScript.trim()) {
+    rules.rivalScript = obj.rivalScript.slice(0, 4000);
+  }
+  if (typeof obj.ecoTargetScore === 'number' && obj.ecoTargetScore > 0) {
+    rules.ecoTargetScore = Math.max(100, Math.min(2000, Math.trunc(obj.ecoTargetScore)));
+  }
+
+  return Object.keys(rules).length > 0 ? rules : undefined;
+}
+
 interface CompactLevelPayload {
-  v: 2;
+  v: 2 | 3;
   title: string;
   briefing?: string;
   width: number;
@@ -60,6 +188,7 @@ interface CompactLevelPayload {
   requireAllPackages?: boolean;
   maxSteps?: number;
   maxLines?: number;
+  modeRules?: ModeRulesDef;
 }
 
 export function validateLevelDef(raw: unknown): { ok: true; level: LevelDef } | { ok: false; error: string } {
@@ -158,6 +287,8 @@ export function validateLevelDef(raw: unknown): { ok: true; level: LevelDef } | 
       ? Math.max(2, Math.trunc(obj.maxLines))
       : 20;
 
+  const modeRules = sanitizeModeRules(obj.modeRules);
+
   const level: LevelDef = {
     id: typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : `custom-${Date.now().toString(36)}`,
     chapter: 0,
@@ -179,6 +310,7 @@ export function validateLevelDef(raw: unknown): { ok: true; level: LevelDef } | 
     fogOfWar: Boolean(obj.fogOfWar),
     requireAllPackages: Boolean(obj.requireAllPackages ?? packages.length > 0),
     isCustom: true,
+    modeRules,
     stars: { maxSteps, maxLines },
     starterCode:
       obj.starterCode && typeof obj.starterCode === 'object'
@@ -191,7 +323,7 @@ export function validateLevelDef(raw: unknown): { ok: true; level: LevelDef } | 
 
 function toCompactPayload(level: LevelDef): CompactLevelPayload {
   return {
-    v: 2,
+    v: level.modeRules ? 3 : 2,
     title: level.title,
     briefing: level.briefing,
     width: level.width,
@@ -207,6 +339,7 @@ function toCompactPayload(level: LevelDef): CompactLevelPayload {
     requireAllPackages: level.requireAllPackages || undefined,
     maxSteps: level.stars.maxSteps,
     maxLines: level.stars.maxLines,
+    modeRules: level.modeRules,
   };
 }
 

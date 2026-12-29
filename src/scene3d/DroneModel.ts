@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { WorldThemeMeta } from './themes';
+import { getSharedPropTextures } from './textures';
 
 export interface DroneRig {
   root: THREE.Group;
@@ -19,61 +20,80 @@ export interface DroneRig {
 
 /**
  * Procedural PBR 3D quadcopter drone facing -Z in local coordinates,
- * supporting dynamic theme liveries, rescue strobe beacons, and twin telemetry antennas.
+ * with woven carbon-fiber chassis, brushed titanium canopy, motion-blur rotors,
+ * rescue strobe beacons, and twin telemetry antennas.
  */
 export function createDroneRig(): DroneRig {
   const root = new THREE.Group();
   const body = new THREE.Group();
   root.add(body);
 
+  const sharedTex = getSharedPropTextures();
+
   const carbonMat = new THREE.MeshStandardMaterial({
-    color: 0x262d36,
-    metalness: 0.45,
-    roughness: 0.42,
+    color: 0x3b4450,
+    map: sharedTex.droneCarbon.map,
+    bumpMap: sharedTex.droneCarbon.bumpMap,
+    bumpScale: 0.018,
+    roughnessMap: sharedTex.droneCarbon.roughnessMap,
+    metalness: 0.42,
+    roughness: 0.65,
   });
   const canopyMat = new THREE.MeshStandardMaterial({
-    color: 0xdbe2ea,
-    metalness: 0.55,
-    roughness: 0.28,
+    color: 0xe3e8ef,
+    map: sharedTex.droneBrushed.map,
+    bumpMap: sharedTex.droneBrushed.bumpMap,
+    bumpScale: 0.012,
+    roughnessMap: sharedTex.droneBrushed.roughnessMap,
+    metalness: 0.58,
+    roughness: 0.48,
   });
   const frontShroudMat = new THREE.MeshStandardMaterial({
     color: 0xd64515,
-    metalness: 0.22,
-    roughness: 0.34,
+    map: sharedTex.droneBrushed.map,
+    roughnessMap: sharedTex.droneBrushed.roughnessMap,
+    metalness: 0.3,
+    roughness: 0.45,
   });
   const rearShroudMat = new THREE.MeshStandardMaterial({
-    color: 0x262d36,
-    metalness: 0.45,
-    roughness: 0.4,
+    color: 0x343c47,
+    map: sharedTex.droneCarbon.map,
+    bumpMap: sharedTex.droneCarbon.bumpMap,
+    bumpScale: 0.012,
+    metalness: 0.48,
+    roughness: 0.5,
   });
   const trimMat = new THREE.MeshStandardMaterial({
     color: 0xd64515,
-    metalness: 0.2,
-    roughness: 0.34,
+    map: sharedTex.droneBrushed.map,
+    metalness: 0.28,
+    roughness: 0.38,
   });
   const darkMetalMat = new THREE.MeshStandardMaterial({
-    color: 0x1a1f26,
-    metalness: 0.65,
-    roughness: 0.45,
+    color: 0x222831,
+    map: sharedTex.droneBrushed.map,
+    roughnessMap: sharedTex.droneBrushed.roughnessMap,
+    metalness: 0.72,
+    roughness: 0.42,
   });
   const statusMat = new THREE.MeshStandardMaterial({
     color: 0xd64515,
     emissive: 0xd64515,
-    emissiveIntensity: 0.7,
-    roughness: 0.25,
+    emissiveIntensity: 0.85,
+    roughness: 0.22,
   });
   const opticMat = new THREE.MeshStandardMaterial({
     color: 0x1e5aa8,
     emissive: 0x2563eb,
-    emissiveIntensity: 0.95,
-    metalness: 0.85,
-    roughness: 0.12,
+    emissiveIntensity: 1.05,
+    metalness: 0.9,
+    roughness: 0.08,
   });
   const rearLedMat = new THREE.MeshStandardMaterial({
     color: 0xc42828,
     emissive: 0xc42828,
-    emissiveIntensity: 0.9,
-    roughness: 0.25,
+    emissiveIntensity: 0.95,
+    roughness: 0.22,
   });
 
   // 1. Central Aerodynamic Chassis Core
@@ -211,9 +231,10 @@ export function createDroneRig(): DroneRig {
     rotors.push(rotorGroup);
 
     const blurMat = new THREE.MeshBasicMaterial({
-      color: cfg.front ? 0xd64515 : 0x475569,
+      color: cfg.front ? 0xd64515 : 0x64748b,
+      map: sharedTex.rotorBlur,
       transparent: true,
-      opacity: 0.12,
+      opacity: 0.34,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -262,13 +283,13 @@ export function createDroneRig(): DroneRig {
   cargoMount.position.set(0, -0.27, 0);
   body.add(cargoMount);
 
-  // 6. Ground Contact Shadow Disc
-  const shadowGeo = new THREE.CircleGeometry(0.42, 20);
+  // 6. Feathered Ground Contact Shadow Disc
+  const shadowGeo = new THREE.PlaneGeometry(0.98, 0.98);
   shadowGeo.rotateX(-Math.PI / 2);
   const shadowMat = new THREE.MeshBasicMaterial({
-    color: 0x12171d,
+    map: sharedTex.softShadow,
     transparent: true,
-    opacity: 0.22,
+    opacity: 0.58,
     depthWrite: false,
   });
   const shadowDisc = new THREE.Mesh(shadowGeo, shadowMat);
@@ -307,9 +328,11 @@ export function createDroneRig(): DroneRig {
     const spinSpeed = 16 + throttle * 20;
     for (let i = 0; i < rotors.length; i++) {
       const r = rotors[i];
-      r.rotation.y += dt * spinSpeed * (r.userData.spinDir as number);
+      const spinDir = r.userData.spinDir as number;
+      r.rotation.y += dt * spinSpeed * spinDir;
+      blurDiscs[i].rotation.y += dt * (spinSpeed * 0.45) * spinDir;
       const discMat = blurDiscs[i].material as THREE.MeshBasicMaterial;
-      discMat.opacity = 0.08 + Math.min(0.16, throttle * 0.14);
+      discMat.opacity = 0.24 + Math.min(0.32, throttle * 0.28);
     }
 
     // Emergency strobe beacon pulse in Rescue theme
@@ -318,8 +341,8 @@ export function createDroneRig(): DroneRig {
       rearLedMat.emissiveIntensity = phase > 0 ? 2.1 : 0.35;
       opticMat.emissiveIntensity = phase <= 0 ? 2.1 : 0.45;
     } else {
-      rearLedMat.emissiveIntensity = 0.9;
-      opticMat.emissiveIntensity = 0.95;
+      rearLedMat.emissiveIntensity = 0.95;
+      opticMat.emissiveIntensity = 1.05;
     }
 
     const bob = Math.sin(time * 3.0) * 0.024;
@@ -330,9 +353,9 @@ export function createDroneRig(): DroneRig {
     body.userData.microPitch = microPitch;
 
     const alt = Math.max(0.2, body.position.y);
-    const s = Math.max(0.62, 1.15 - alt * 0.34);
+    const s = Math.max(0.62, 1.15 - alt * 0.32);
     shadowDisc.scale.set(s, s, s);
-    shadowMat.opacity = Math.max(0.1, 0.28 - alt * 0.1);
+    shadowMat.opacity = Math.max(0.22, 0.62 - alt * 0.22);
   };
 
   return {
