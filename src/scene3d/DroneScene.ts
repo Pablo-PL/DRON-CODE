@@ -113,8 +113,23 @@ function easeInOutCubic(t: number): number {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
 }
 
-function easeOutCubic(t: number): number {
-  return 1 - Math.pow(1 - t, 3);
+/**
+ * C1-continuous cubic Hermite progress curve for chained drone moves:
+ * preserves constant cruising velocity across consecutive straight tiles
+ * instead of braking to a full stop on every tile boundary.
+ */
+function evalHermiteMove(t: number, prevMove: boolean, nextMove: boolean): number {
+  const m0 = prevMove ? 1 : 0;
+  const m1 = nextMove ? 1 : 0;
+  if (m0 === 1 && m1 === 1) return t;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (t3 - 2 * t2 + t) * m0 + (-2 * t3 + 3 * t2) + (t3 - t2) * m1;
+}
+
+/** Frame-rate-independent exponential damping factor. */
+function expLerp(lambda: number, dt: number): number {
+  return 1 - Math.exp(-lambda * dt);
 }
 
 function createBadgeTexture(label: string, bg: string, fg: string, border: string): THREE.CanvasTexture {
@@ -256,6 +271,15 @@ export class DroneScene {
   private currentThrottle = 0.2;
   private victoryMode = false;
   private carriedPackageId: string | null = null;
+  private prevMoveChained = false;
+  private nextMoveChained = false;
+
+  // Stabilized gimbal camera state for silky FPV / Follow flight
+  private camYaw = 0;
+  private camPitch = -0.1;
+  private camRoll = 0;
+  private camTargetQuat = new THREE.Quaternion();
+  private camEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
   private readonly onVisibilityChange = (): void => {
     if (document.hidden) {
@@ -1503,6 +1527,9 @@ export class DroneScene {
     this.drone.body.position.set(0, snap.rthTriggered ? 0.28 : 0.68, 0);
     this.drone.body.rotation.set(0, dirToYaw(snap.droneDir), 0);
     this.currentYaw = dirToYaw(snap.droneDir);
+    this.camYaw = this.currentYaw;
+    this.camPitch = -0.1;
+    this.camRoll = 0;
     this.drone.setStatusColor(this.activeTheme.droneLivery.trim, 0.75);
     this.drone.beamMat.opacity = 0;
 
@@ -1681,6 +1708,10 @@ export class DroneScene {
     this.userAdjustedCamera = false;
     this.computeFitCamera();
 
+    if (mode !== 'fpv') {
+      this.drone.root.visible = true;
+    }
+
     if (mode === 'orbit') {
       this.controls.enabled = true;
       this.controls.minPolarAngle = Math.PI * 0.14;
@@ -1704,9 +1735,12 @@ export class DroneScene {
         endTarget: new THREE.Vector3(0, 0, 0),
       };
     } else {
-      // 'follow' or 'fpv' — smoothly driven in animate()
+      // 'follow' or 'fpv' — smoothly driven by gimbal-stabilized controller in animate()
       this.controls.enabled = false;
       this.cameraResetAnim = null;
+      this.camYaw = this.currentYaw;
+      this.camPitch = -0.1;
+      this.camRoll = 0;
     }
   }
 
@@ -1837,7 +1871,18 @@ export class DroneScene {
     this.trailGroup.add(dot);
   }
 
-  private advanceEvent(): void {
+  private isSameDirectionMove(a: SimEvent | undefined, b: SimEvent | undefined): boolean {
+    if (!a || !b) return false;
+    const isMov = (e: SimEvent) => e.type === 'move' || e.type === 'wind_push';
+    if (!isMov(a) || !isMov(b)) return false;
+    const adx = (a.toX ?? a.snapshot.droneX) - (a.fromX ?? a.snapshot.droneX);
+    const ady = (a.toY ?? a.snapshot.droneY) - (a.fromY ?? a.snapshot.droneY);
+    const bdx = (b.toX ?? b.snapshot.droneX) - (b.fromX ?? b.snapshot.droneX);
+    const bdy = (b.toY ?? b.snapshot.droneY) - (b.fromY ?? b.snapshot.droneY);
+    return adx === bdx && ady === bdy && (adx !== 0 || ady !== 0);
+  }
+
+  private advanceEvent(carryOverElapsed = 0): void {
     this.eventIdx++;
     if (this.eventIdx >= this.events.length) {
       this.isPlaying = false;
@@ -1848,8 +1893,13 @@ export class DroneScene {
 
     const ev = this.events[this.eventIdx];
     this.activeEvent = ev;
-    this.eventElapsed = 0;
+    this.eventElapsed = Math.min(0.12, Math.max(0, carryOverElapsed));
     this.callbacks.onEventStart?.(ev, this.eventIdx, this.events.length);
+
+    const prevEv = this.eventIdx > 0 ? this.events[this.eventIdx - 1] : undefined;
+    const nextEv = this.eventIdx + 1 < this.events.length ? this.events[this.eventIdx + 1] : undefined;
+    this.prevMoveChained = !this.stepOnceMode && this.isSameDirectionMove(prevEv, ev);
+    this.nextMoveChained = !this.stepOnceMode && this.isSameDirectionMove(ev, nextEv);
 
     this.animStartPos.copy(this.drone.root.position);
     this.animEndPos.copy(this.drone.root.position);
@@ -1858,7 +1908,7 @@ export class DroneScene {
 
     switch (ev.type) {
       case 'move': {
-        this.eventDuration = 0.4;
+        this.eventDuration = this.prevMoveChained && this.nextMoveChained ? 0.34 : 0.4;
         if (ev.fromX !== undefined && ev.fromY !== undefined) {
           this.addTrailNode(ev.fromX, ev.fromY, ev.snapshot.carryingId ? 'cargo' : 'normal');
         }
@@ -1868,7 +1918,7 @@ export class DroneScene {
         break;
       }
       case 'wind_push': {
-        this.eventDuration = 0.3;
+        this.eventDuration = 0.28;
         if (ev.fromX !== undefined && ev.fromY !== undefined) {
           this.addTrailNode(ev.fromX, ev.fromY, 'boost');
         }
@@ -1879,7 +1929,7 @@ export class DroneScene {
         break;
       }
       case 'turn': {
-        this.eventDuration = 0.28;
+        this.eventDuration = 0.34;
         this.animEndYaw = dirToYaw(ev.toDir ?? ev.snapshot.droneDir);
         this.drone.setStatusColor(this.activeTheme.droneLivery.trim, 0.9);
         break;
@@ -2034,26 +2084,41 @@ export class DroneScene {
 
     switch (ev.type) {
       case 'move': {
-        const eased = easeInOutCubic(rawT);
+        const eased = evalHermiteMove(rawT, this.prevMoveChained, this.nextMoveChained);
         this.drone.root.position.lerpVectors(this.animStartPos, this.animEndPos, eased);
-        pitch = -Math.sin(rawT * Math.PI) * 0.22;
-        alt = 0.68 + Math.sin(rawT * Math.PI) * 0.055 + hoverBob * 0.4;
+        if (this.prevMoveChained && this.nextMoveChained) {
+          pitch = -0.17 + microPitch * 0.35;
+          alt = 0.715 + hoverBob * 0.35;
+        } else if (!this.prevMoveChained && this.nextMoveChained) {
+          const ramp = easeInOutCubic(rawT);
+          pitch = -ramp * 0.17;
+          alt = 0.68 + ramp * 0.035 + hoverBob * 0.35;
+        } else if (this.prevMoveChained && !this.nextMoveChained) {
+          const decel = 1 - easeInOutCubic(rawT);
+          pitch = -decel * 0.17;
+          alt = 0.68 + decel * 0.035 + hoverBob * 0.35;
+        } else {
+          pitch = -Math.sin(rawT * Math.PI) * 0.2;
+          alt = 0.68 + Math.sin(rawT * Math.PI) * 0.045 + hoverBob * 0.4;
+        }
         this.currentThrottle = 0.85;
         break;
       }
       case 'wind_push': {
-        const eased = easeOutCubic(rawT);
+        const eased = evalHermiteMove(rawT, true, this.nextMoveChained);
         this.drone.root.position.lerpVectors(this.animStartPos, this.animEndPos, eased);
-        roll = Math.sin(rawT * Math.PI) * 0.24;
-        alt = 0.72 + Math.sin(rawT * Math.PI) * 0.07;
+        pitch = -0.2;
+        roll = Math.sin(rawT * Math.PI) * 0.22;
+        alt = 0.72 + Math.sin(rawT * Math.PI) * 0.045;
         this.currentThrottle = 0.92;
         break;
       }
       case 'turn': {
-        const eased = easeOutCubic(rawT);
+        // S-curve yaw rotation removes harsh angular jerk in FPV
+        const eased = easeInOutCubic(rawT);
         const delta = shortestAngleDelta(this.animStartYaw, this.animEndYaw);
         this.currentYaw = this.animStartYaw + delta * eased;
-        roll = -Math.sign(delta) * Math.sin(rawT * Math.PI) * 0.14;
+        roll = -Math.sign(delta) * Math.sin(rawT * Math.PI) * 0.16;
         this.currentThrottle = 0.6;
         break;
       }
@@ -2106,6 +2171,7 @@ export class DroneScene {
     this.drone.body.rotation.z = roll;
 
     if (rawT >= 1) {
+      const leftover = this.eventElapsed - this.eventDuration;
       this.finishActiveEvent();
       if (this.stepOnceMode) {
         this.isPlaying = false;
@@ -2114,7 +2180,7 @@ export class DroneScene {
           this.callbacks.onPlaybackEnd?.(true);
         }
       } else if (this.isPlaying) {
-        this.advanceEvent();
+        this.advanceEvent(leftover);
       }
     }
   }
@@ -2272,45 +2338,96 @@ export class DroneScene {
   }
 
   private updateCameraMode(dt: number): void {
-    const smooth = Math.min(1, dt * 7.5);
     const droneWorld = this.drone.root.position;
-    const fwdX = -Math.sin(this.currentYaw);
-    const fwdZ = -Math.cos(this.currentYaw);
+
+    // Smooth dynamic FOV per camera mode (wide cinematic FPV with subtle speed breathing)
+    const isMoving =
+      this.isPlaying && (this.activeEvent?.type === 'move' || this.activeEvent?.type === 'wind_push');
+    const targetFov =
+      this.cameraMode === 'fpv'
+        ? this.activeEvent?.type === 'wind_push'
+          ? 70
+          : isMoving
+          ? 66.5
+          : 62
+        : this.cameraMode === 'follow'
+        ? 44
+        : 38;
+    if (Math.abs(this.camera.fov - targetFov) > 0.02) {
+      this.camera.fov += (targetFov - this.camera.fov) * expLerp(6.5, dt);
+      this.camera.updateProjectionMatrix();
+    }
 
     if (this.cameraMode === 'follow') {
+      this.drone.root.visible = true;
+      this.camYaw += shortestAngleDelta(this.camYaw, this.currentYaw) * expLerp(6.8, dt);
+      const fwdX = -Math.sin(this.camYaw);
+      const fwdZ = -Math.cos(this.camYaw);
       const desiredPos = new THREE.Vector3(
-        droneWorld.x - fwdX * 3.2,
-        2.65,
-        droneWorld.z - fwdZ * 3.2
+        droneWorld.x - fwdX * 3.15,
+        2.55,
+        droneWorld.z - fwdZ * 3.15
       );
       const desiredTarget = new THREE.Vector3(
-        droneWorld.x + fwdX * 1.1,
-        0.55,
-        droneWorld.z + fwdZ * 1.1
+        droneWorld.x + fwdX * 1.15,
+        0.58,
+        droneWorld.z + fwdZ * 1.15
       );
-      this.camera.position.lerp(desiredPos, smooth);
-      this.controls.target.lerp(desiredTarget, smooth);
+      this.camera.position.lerp(desiredPos, expLerp(8.5, dt));
+      this.controls.target.lerp(desiredTarget, expLerp(10, dt));
       this.camera.lookAt(this.controls.target);
       return;
     }
 
     if (this.cameraMode === 'fpv') {
+      // Stabilized 3-axis cinema gimbal tracking drone heading, subtle forward pitch, and turn bank roll
+      const speedScale = Math.max(1, Math.min(2.6, this.speed));
+      this.camYaw += shortestAngleDelta(this.camYaw, this.currentYaw) * expLerp(10.5 * speedScale, dt);
+
       const alt = this.drone.body.position.y;
+      const bodyPitch = this.drone.body.rotation.x;
+      const bodyRoll = this.drone.body.rotation.z;
+      const desiredPitch = -0.11 + bodyPitch * 0.34;
+      const desiredRoll = bodyRoll * 0.48;
+
+      this.camPitch += (desiredPitch - this.camPitch) * expLerp(9.5, dt);
+      this.camRoll += (desiredRoll - this.camRoll) * expLerp(9.5, dt);
+
+      const fwdX = -Math.sin(this.camYaw);
+      const fwdZ = -Math.cos(this.camYaw);
       const desiredPos = new THREE.Vector3(
-        droneWorld.x + fwdX * 0.38,
-        alt + 0.08,
-        droneWorld.z + fwdZ * 0.38
+        droneWorld.x + fwdX * 0.42,
+        alt + 0.06,
+        droneWorld.z + fwdZ * 0.42
       );
-      const desiredTarget = new THREE.Vector3(
-        droneWorld.x + fwdX * 3.6,
-        Math.max(0.25, alt - 0.16),
-        droneWorld.z + fwdZ * 3.6
+
+      // Subtle cockpit vibration on crash / laser impact
+      if (this.shakeIntensity > 0.002) {
+        desiredPos.x += (Math.random() - 0.5) * this.shakeIntensity * 0.35;
+        desiredPos.y += (Math.random() - 0.5) * this.shakeIntensity * 0.25;
+        desiredPos.z += (Math.random() - 0.5) * this.shakeIntensity * 0.35;
+        this.shakeIntensity *= Math.pow(0.06, dt);
+      }
+
+      this.camera.position.lerp(desiredPos, expLerp(16 * speedScale, dt));
+
+      this.camEuler.set(this.camPitch, this.camYaw, this.camRoll, 'YXZ');
+      this.camTargetQuat.setFromEuler(this.camEuler);
+      this.camera.quaternion.slerp(this.camTargetQuat, expLerp(14 * speedScale, dt));
+
+      // Keep OrbitControls target ahead in case user switches back to Orbit
+      this.controls.target.set(
+        droneWorld.x + fwdX * 2.4,
+        Math.max(0.25, alt - 0.14),
+        droneWorld.z + fwdZ * 2.4
       );
-      this.camera.position.lerp(desiredPos, Math.min(1, dt * 11));
-      this.controls.target.lerp(desiredTarget, Math.min(1, dt * 11));
-      this.camera.lookAt(this.controls.target);
+
+      // Hide own airframe once lens settles inside cockpit so props never clip the view
+      this.drone.root.visible = this.camera.position.distanceTo(desiredPos) > 0.62;
       return;
     }
+
+    this.drone.root.visible = true;
 
     // Orbit or Top-Down with OrbitControls
     if (this.cameraResetAnim) {
@@ -2332,7 +2449,7 @@ export class DroneScene {
       );
       this.shakeIntensity *= Math.pow(0.06, dt);
     } else if (!this.cameraResetAnim) {
-      this.controls.target.lerp(baseTarget, Math.min(1, dt * 8));
+      this.controls.target.lerp(baseTarget, expLerp(8, dt));
     }
 
     this.controls.update();
