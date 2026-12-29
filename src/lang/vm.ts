@@ -144,6 +144,7 @@ function normalizeDroneMethod(raw: string): string | null {
     right: 'turnRight',
     pickup: 'pickup',
     grab: 'pickup',
+    harvest: 'pickup',
     drop: 'drop',
     putdown: 'drop',
     activate: 'activate',
@@ -155,6 +156,16 @@ function normalizeDroneMethod(raw: string): string | null {
     waitturn: 'wait',
     hover: 'wait',
     scan: 'scan',
+    water: 'scan',
+    irrigate: 'scan',
+    turbomove: 'turboMove',
+    turbo: 'turboMove',
+    pulsescan: 'pulseScan',
+    pulsewater: 'pulseScan',
+    magnetpull: 'magnetPull',
+    magnet: 'magnetPull',
+    solarcharge: 'solarCharge',
+    solar: 'solarCharge',
     frontclear: 'frontClear',
     isfrontclear: 'frontClear',
     canmove: 'frontClear',
@@ -179,6 +190,8 @@ function normalizeDroneMethod(raw: string): string | null {
     carrying: 'isCarrying',
     iscarrying: 'isCarrying',
     haspackage: 'isCarrying',
+    cargocount: 'cargoCount',
+    carriedcount: 'cargoCount',
     packagetype: 'packageType',
     getpackagetype: 'packageType',
     battery: 'getBattery',
@@ -449,6 +462,16 @@ export class DroneVM {
         return null;
       case 'scan':
         return this.sim.scan(line);
+      case 'turboMove':
+        this.sim.turboMove(line);
+        return null;
+      case 'pulseScan':
+        return this.sim.pulseScan(line);
+      case 'magnetPull':
+        return this.sim.magnetPull(line);
+      case 'solarCharge':
+        this.sim.solarCharge(line);
+        return null;
       case 'frontClear':
         return this.sim.frontClear(line);
       case 'leftClear':
@@ -471,6 +494,8 @@ export class DroneVM {
         return this.sim.inWind();
       case 'isCarrying':
         return this.sim.isCarrying();
+      case 'cargoCount':
+        return this.sim.getCargoCount();
       case 'packageType':
         return this.sim.getPackageType();
       case 'getBattery':

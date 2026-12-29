@@ -388,6 +388,32 @@ export class SoundEngine {
         this.playTone(2100, 1480, 0.12, 'sine', 0.07, 0.11);
         break;
 
+      case 'turbo_move':
+        // High-thrust twin-tile brushless surge + crisp airflow whoosh
+        this.surgeRotors(1.56, 1520, 0.28, false);
+        this.playAirBurst(0.24, 620, 1680, 0.16);
+        this.playTone(320, 740, 0.16, 'triangle', 0.08);
+        break;
+
+      case 'pulse_scan':
+        // Wide 3x3 LiDAR harmonic ring sweep
+        this.playTone(980, 2680, 0.18, 'sine', 0.12);
+        this.playTone(1480, 880, 0.2, 'triangle', 0.08, 0.12);
+        break;
+
+      case 'magnet_pull':
+        // Electromagnetic tractor hum + crisp cargo clamp snap
+        this.surgeRotors(1.26, 920, 0.22, true);
+        this.playTone(220, 560, 0.16, 'sawtooth', 0.08);
+        this.playTone(1120, 1460, 0.06, 'sine', 0.13, 0.14);
+        break;
+
+      case 'solar_charge':
+        // Bright photovoltaic resonance chord
+        this.playTone(440, 880, 0.24, 'sine', 0.11);
+        this.playTone(659.25, 1318.5, 0.26, 'triangle', 0.08, 0.05);
+        break;
+
       case 'sensor_fault':
         // Brief telemetry static chirp
         this.playTone(1420, 620, 0.055, 'square', 0.07);

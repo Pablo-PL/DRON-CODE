@@ -58,6 +58,13 @@ export const GAME_MODES: GameModeMeta[] = [
     summary: 'Punktacja za tury, oszczędność baterii i ryzyko oraz wyścig z duchem 3D.',
     objective: 'Pobij wynik docelowy i wyprzedź półprzezroczystego ducha na trasie 3D.',
   },
+  {
+    id: 'farm',
+    label: 'Farma & Kontrakty',
+    shortLabel: 'Farma',
+    summary: 'Wykonuj zlecenia uprawy pola lub logistyki kurierskiej, zdobywaj punkty i kupuj ulepszenia oraz umiejętności drona.',
+    objective: 'Zrealizuj kontrakt agro lub kurierski, zarabiaj kredyty i rozbuduj drona w sklepie.',
+  },
 ];
 
 export function getGameModeMeta(mode: GameModeId): GameModeMeta {

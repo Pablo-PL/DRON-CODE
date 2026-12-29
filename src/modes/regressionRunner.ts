@@ -13,6 +13,14 @@ import { runAutograder } from './autograder';
 import { getDefaultRivalScript, runDuelRace, runDuelRelay } from './duel';
 import { actionsToCode, RCSession } from './rcRecorder';
 import { computeEcoScore, getParGhostTrace } from './ecoScore';
+import {
+  computeFarmReward,
+  computeUpgradeBonuses,
+  createDefaultFarmState,
+  generateFarmContract,
+  purchaseSkill,
+  purchaseUpgrade,
+} from './farmUpgrades';
 
 export interface RegressionTestCaseResult {
   name: string;
@@ -244,6 +252,64 @@ while not drone.at_goal():
       return {
         ok,
         detail: ok ? `Hash ${hash.length} zn., modeRules zachowane` : 'Utracono reguły trybu podczas dekodowania',
+      };
+    })
+  );
+
+  // 9. Farm & Contracts + Upgrades & Active Skills verification
+  results.push(
+    runCheck('Farma & Kontrakty: Agro-Farma, sklep ulepszeń i umiejętności aktywne', 'Tryby v3', () => {
+      const contract = generateFarmContract('harvest', 1);
+      let state = { ...createDefaultFarmState(), credits: 900 };
+      const u1 = purchaseUpgrade(state, 'cargo_bay');
+      state = u1.state;
+      const s1 = purchaseSkill(state, 'skill_turbo');
+      state = s1.state;
+      const s2 = purchaseSkill(state, 'skill_magnet');
+      state = s2.state;
+      const s3 = purchaseSkill(state, 'skill_solar');
+      state = s3.state;
+      const bonuses = computeUpgradeBonuses(state);
+      const script = `
+drone.move()
+drone.water()
+drone.move()
+drone.harvest()
+drone.move()
+drone.water()
+drone.magnet_pull()
+drone.turn_right()
+drone.turn_right()
+drone.turbo_move()
+drone.move()
+drone.turn_left()
+drone.move()
+drone.solar_charge()
+drone.turbo_move()
+drone.drop()
+drone.drop()
+drone.turn_left()
+drone.turbo_move()
+drone.turbo_move()
+drone.move()
+`;
+      const res = executeProgram('python', script, contract, { upgrades: bonuses });
+      const reward = computeFarmReward('harvest', 1, 2, 2, res.stepsUsed, contract.stars.maxSteps, state);
+      const ok =
+        u1.ok &&
+        s1.ok &&
+        s2.ok &&
+        s3.ok &&
+        res.success &&
+        reward.totalCredits >= 100 &&
+        res.events.some((e) => e.type === 'turbo_move') &&
+        res.events.some((e) => e.type === 'magnet_pull') &&
+        res.events.some((e) => e.type === 'solar_charge');
+      return {
+        ok,
+        detail: ok
+          ? `Kontrakt OK (${res.stepsUsed} kr., +${reward.totalCredits} pkt, udźwig ${bonuses.cargoCapacity})`
+          : `Błąd: ${res.outcomeReason ?? 'nie zaliczono kontraktu'}`,
       };
     })
   );

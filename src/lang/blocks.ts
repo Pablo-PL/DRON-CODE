@@ -10,7 +10,11 @@ export type BlockActionKind =
   | 'activate'
   | 'charge'
   | 'wait'
-  | 'scan';
+  | 'scan'
+  | 'turbo_move'
+  | 'pulse_scan'
+  | 'magnet_pull'
+  | 'solar_charge';
 
 export type BlockConditionKind =
   | 'not_at_goal'
@@ -58,12 +62,16 @@ export const ACTION_BLOCKS: ActionBlockMeta[] = [
   { action: 'move', label: 'Leć naprzód', shortDesc: '1 pole (1 tura)' },
   { action: 'turn_right', label: 'Obróć w prawo', shortDesc: '90° w prawo' },
   { action: 'turn_left', label: 'Obróć w lewo', shortDesc: '90° w lewo' },
-  { action: 'pickup', label: 'Podnieś paczkę', shortDesc: 'Magnes' },
-  { action: 'drop', label: 'Odłóż paczkę', shortDesc: 'Strefa D' },
+  { action: 'pickup', label: 'Podnieś paczkę / plon', shortDesc: 'Magnes / Zbiór' },
+  { action: 'drop', label: 'Odłóż paczkę / plon', shortDesc: 'Strefa D / Silos' },
   { action: 'activate', label: 'Aktywuj przełącznik', shortDesc: 'Otwórz bramę B' },
   { action: 'charge', label: 'Naładuj baterię', shortDesc: 'Na stacji C' },
   { action: 'wait', label: 'Czekaj 1 turę', shortDesc: 'Zawis w miejscu' },
-  { action: 'scan', label: 'Skanuj strefę', shortDesc: 'Zwiad / pole Z' },
+  { action: 'scan', label: 'Skanuj / Nawodnij', shortDesc: 'Zwiad / pole Z' },
+  { action: 'turbo_move', label: 'Turbo Lot (2 pola)', shortDesc: 'Umiejętność Farma' },
+  { action: 'pulse_scan', label: 'Impuls 3x3', shortDesc: 'Umiejętność Farma' },
+  { action: 'magnet_pull', label: 'Magnes Zdalny', shortDesc: 'Umiejętność Farma' },
+  { action: 'solar_charge', label: 'Doładuj Solar', shortDesc: 'Umiejętność Farma' },
 ];
 
 export const BLOCK_CONDITIONS: ConditionMeta[] = [
@@ -287,6 +295,10 @@ export function blocksToCodePreview(
       charge: 'charge',
       wait: targetLang === 'java' ? 'waitTurn' : 'wait',
       scan: 'scan',
+      turbo_move: 'turboMove',
+      pulse_scan: 'pulseScan',
+      magnet_pull: 'magnetPull',
+      solar_charge: 'solarCharge',
     };
     return `drone.${camelMap[action]}();`;
   };
@@ -452,7 +464,7 @@ export function lintBlocks(blocks: BlockNode[]): BlockLintWarning[] {
             severity: 'error',
             message: 'Pętla "Dopóki" nie zawiera żadnej akcji — spowoduje nieskończoną pętlę!',
           });
-        } else if (node.cond === 'not_at_goal' && !acts.has('move')) {
+        } else if (node.cond === 'not_at_goal' && !acts.has('move') && !acts.has('turbo_move')) {
           warnings.push({
             blockId: node.id,
             severity: 'warn',

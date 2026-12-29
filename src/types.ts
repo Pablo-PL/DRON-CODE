@@ -4,6 +4,8 @@ export type WorldThemeId = 'lab' | 'logistics' | 'rescue' | 'eco';
 
 export type UiMode = 'light' | 'dark';
 
+export type TimeOfDay = 'day' | 'golden' | 'night';
+
 export type CameraMode = 'orbit' | 'topdown' | 'follow' | 'fpv';
 
 export type GameModeId =
@@ -13,7 +15,44 @@ export type GameModeId =
   | 'autograder'
   | 'duel'
   | 'rc'
-  | 'eco';
+  | 'eco'
+  | 'farm';
+
+export type FarmContractKind = 'harvest' | 'courier';
+
+export type DroneUpgradeId = 'battery_pack' | 'eco_motors' | 'cargo_bay' | 'yield_boost';
+
+export type DroneSkillId = 'skill_turbo' | 'skill_pulse' | 'skill_magnet' | 'skill_solar';
+
+export interface DroneUpgradeBonuses {
+  batteryBonus: number;
+  ecoLevel: number;
+  cargoCapacity: number;
+  yieldMultiplier: number;
+  unlockedSkills: DroneSkillId[];
+}
+
+export interface FarmProfileState {
+  credits: number;
+  totalEarned: number;
+  contractsCompleted: number;
+  harvestTier: number;
+  courierTier: number;
+  upgrades: Record<DroneUpgradeId, number>;
+  skills: DroneSkillId[];
+}
+
+export interface FarmContractReward {
+  contractKind: FarmContractKind;
+  tier: number;
+  baseCredits: number;
+  cargoBonus: number;
+  scanBonus: number;
+  efficiencyBonus: number;
+  multiplier: number;
+  totalCredits: number;
+  newBalance: number;
+}
 
 export type Direction = 0 | 1 | 2 | 3; // 0: North (-y), 1: East (+x), 2: South (+y), 3: West (-x)
 
@@ -231,6 +270,10 @@ export interface WorldSnapshot {
   revealed: string[]; // "x,y" (used when fogOfWar is true)
   rthTriggered: boolean;
   sensors: SensorReadout;
+  /** Optional multi-cargo capacity fields used when cargo_bay upgrade is active in Farm mode. */
+  carryingIds?: string[];
+  cargoCapacity?: number;
+  solarCooldown?: number;
   /** Optional second drone state in Pojedynek / Sztafeta modes. */
   rival?: RivalDroneSnapshot;
   /** Count of injected sensor faults triggered & mitigated so far. */
@@ -242,13 +285,17 @@ export interface WorldSnapshot {
 
 export type SimEventType =
   | 'move'
+  | 'turbo_move'
   | 'turn'
   | 'pickup'
+  | 'magnet_pull'
   | 'drop'
   | 'activate'
   | 'charge'
+  | 'solar_charge'
   | 'wait'
   | 'scan'
+  | 'pulse_scan'
   | 'wind_push'
   | 'gate_close'
   | 'sensor_fault'
@@ -311,6 +358,8 @@ export interface ExecutionOptions {
   initialWorldPatch?: InitialWorldPatch;
   /** Actor tag attached to emitted SimEvents (defaults to 'player'). */
   actorId?: ActorId;
+  /** Active Drone Upgrades & Skills (applied exclusively in Farma & Kontrakty mode). */
+  upgrades?: DroneUpgradeBonuses;
 }
 
 export interface HardcoreVariantSummary {
@@ -378,6 +427,7 @@ export interface RunResult {
   autograderReport?: AutograderReport;
   duelReport?: DuelReport;
   ecoScore?: EcoScoreBreakdown;
+  farmReward?: FarmContractReward;
   overrideTurn?: number;
   error?: {
     line: number;
@@ -407,7 +457,7 @@ export interface LevelProgress {
   bestLines: number | null;
   bestEnergy: number | null;
   bestGhost?: GhostStep[];
-  /** Per-mode completion badges & records (Bug Hunt, Fault, Autograder, Duel, RC, Eco). */
+  /** Per-mode completion badges & records (Bug Hunt, Fault, Autograder, Duel, RC, Eco, Farm). */
   modeRecords?: Partial<Record<GameModeId, ModeProgressRecord>>;
 }
 
@@ -417,4 +467,5 @@ export interface UserProfile {
   preferredLanguage: LanguageId;
   progress: Record<string, LevelProgress>;
   savedCode: Record<string, Partial<Record<LanguageId, string>>>;
+  farmState?: FarmProfileState;
 }

@@ -1,6 +1,8 @@
 import {
   ActorId,
   Direction,
+  DroneSkillId,
+  DroneUpgradeBonuses,
   FaultSensorName,
   GhostStep,
   InitialWorldPatch,
@@ -23,6 +25,7 @@ export interface SimulatorOptions {
   initialWorldPatch?: InitialWorldPatch;
   actorId?: ActorId;
   overrideTurn?: number;
+  upgrades?: DroneUpgradeBonuses;
 }
 
 export const DIR_DELTAS: Record<Direction, { dx: number; dy: number }> = {
@@ -103,6 +106,12 @@ export class DroneSimulator {
   private maxBattery: number | null;
   private energyUsed = 0;
   private carryingId: string | null = null;
+  private carryingIds: string[] = [];
+  private readonly cargoCapacity: number;
+  private readonly ecoLevel: number;
+  private readonly unlockedSkills: Set<DroneSkillId>;
+  private solarCooldown = 0;
+  private movesMade = 0;
   private turn = 0;
   private steps = 0;
   private packages: PackageState[];
@@ -145,12 +154,16 @@ export class DroneSimulator {
     this.faultRules = opts.faults ?? [];
     this.actorId = opts.actorId ?? 'player';
     this.overrideTurn = opts.overrideTurn;
+    this.cargoCapacity = Math.max(1, opts.upgrades?.cargoCapacity ?? 1);
+    this.ecoLevel = Math.max(0, opts.upgrades?.ecoLevel ?? 0);
+    this.unlockedSkills = new Set(opts.upgrades?.unlockedSkills ?? []);
     this.tiles = level.grid.map((row) => Array.from(row).map(charToTile));
     this.droneX = level.start.x;
     this.droneY = level.start.y;
     this.droneDir = level.start.dir;
-    this.maxBattery = level.maxBattery ?? null;
-    this.battery = level.maxBattery ?? 100;
+    const batBonus = opts.upgrades?.batteryBonus ?? 0;
+    this.maxBattery = level.maxBattery != null ? level.maxBattery + batBonus : null;
+    this.battery = this.maxBattery ?? 100;
     this.packages = (level.packages ?? []).map((p) => ({
       ...p,
       weight: p.weight ?? 'standard',
@@ -204,6 +217,8 @@ export class DroneSimulator {
     this.maxBattery = snap.maxBattery;
     this.energyUsed = snap.energyUsed;
     this.carryingId = snap.carryingId;
+    this.carryingIds = snap.carryingIds ? [...snap.carryingIds] : snap.carryingId ? [snap.carryingId] : [];
+    this.solarCooldown = snap.solarCooldown ?? 0;
     this.turn = snap.turn;
     this.steps = snap.steps;
     this.packages = snap.packages.map((p) => ({ ...p }));
@@ -362,6 +377,9 @@ export class DroneSimulator {
       maxBattery: this.maxBattery,
       energyUsed: this.energyUsed,
       carryingId: this.carryingId,
+      carryingIds: [...this.carryingIds],
+      cargoCapacity: this.cargoCapacity,
+      solarCooldown: this.solarCooldown,
       turn: this.turn,
       steps: this.steps,
       packages: this.packages.map((p) => ({ ...p })),
@@ -410,6 +428,19 @@ export class DroneSimulator {
     return this.packages.find((p) => p.id === this.carryingId);
   }
 
+  private getCarriedPackages(): PackageState[] {
+    if (this.carryingIds.length === 0) return [];
+    const idSet = new Set(this.carryingIds);
+    return this.packages.filter((p) => idSet.has(p.id));
+  }
+
+  private syncCarriedPositions(x: number, y: number): void {
+    for (const p of this.getCarriedPackages()) {
+      p.x = x;
+      p.y = y;
+    }
+  }
+
   private findNearestCharger(): { x: number; y: number } | null {
     let best: { x: number; y: number; dist: number } | null = null;
     for (let y = 0; y < this.level.height; y++) {
@@ -441,7 +472,7 @@ export class DroneSimulator {
       y: this.droneY,
       dir: this.droneDir,
       turn: this.turn,
-      carrying: this.carryingId !== null,
+      carrying: this.carryingIds.length > 0,
     });
   }
 
@@ -470,10 +501,11 @@ export class DroneSimulator {
   }
 
   /**
-   * Advances timed gate countdowns at the end of every action turn.
+   * Advances timed gate countdowns and active skill cooldowns at the end of every action turn.
    * If a timed gate closes while the drone is directly on it, triggers a crash.
    */
   private tickTimedGates(line: number): void {
+    if (this.solarCooldown > 0) this.solarCooldown--;
     if (this.gateTimers.size === 0 || this.terminated) return;
     const expired: string[] = [];
 
@@ -544,7 +576,7 @@ export class DroneSimulator {
     const needPackages = this.level.requireAllPackages ?? this.packages.length > 0;
     if (needPackages) {
       return (
-        this.packages.every((p) => p.delivered && !p.damaged) && this.carryingId === null
+        this.packages.every((p) => p.delivered && !p.damaged) && this.carryingIds.length === 0
       );
     }
     return true;
@@ -593,14 +625,20 @@ export class DroneSimulator {
 
   private computeMoveEnergyCost(fromX: number, fromY: number, toX: number, toY: number): number {
     let cost = 1;
-    const carried = this.getCarriedPackage();
-    if (carried?.weight === 'heavy') {
-      cost += 1; // Heavy package doubles flight battery cost
+    const carriedList = this.getCarriedPackages();
+    if (carriedList.some((p) => p.weight === 'heavy') && this.ecoLevel < 2) {
+      cost += 1; // Heavy package doubles flight battery cost (mitigated by Eco-Brushless lvl 2+)
     }
     const windFrom = this.getWindAt(fromX, fromY);
     const windTo = this.getWindAt(toX, toY);
     if (windFrom?.mode === 'drain' || windTo?.mode === 'drain') {
       cost += 1; // Headwind / turbulence drain zone adds +1 battery cost
+    }
+    if (this.ecoLevel > 0) {
+      const interval = Math.max(2, 5 - this.ecoLevel); // lvl1: every 4th, lvl2: every 3rd, lvl3: every 2nd move saves 1
+      if ((this.movesMade + 1) % interval === 0) {
+        cost = Math.max(0, cost - 1);
+      }
     }
     return cost;
   }
@@ -911,11 +949,8 @@ export class DroneSimulator {
 
     this.droneX = toX;
     this.droneY = toY;
-    const carried = this.getCarriedPackage();
-    if (carried) {
-      carried.x = toX;
-      carried.y = toY;
-    }
+    this.movesMade++;
+    this.syncCarriedPositions(toX, toY);
     this.energyUsed += moveCost;
     if (this.maxBattery !== null) {
       this.battery = Math.max(0, this.battery - moveCost);
@@ -976,10 +1011,7 @@ export class DroneSimulator {
         this.droneX = pushX;
         this.droneY = pushY;
         this.riskEvents++;
-        if (carried) {
-          carried.x = pushX;
-          carried.y = pushY;
-        }
+        this.syncCarriedPositions(pushX, pushY);
         if (this.level.fogOfWar) {
           this.revealAround(this.droneX, this.droneY, 1);
         }
@@ -1057,12 +1089,21 @@ export class DroneSimulator {
     this.tickTimedGates(line);
   }
 
+  getCargoCount(): number {
+    return this.carryingIds.length;
+  }
+
   pickup(line: number): void {
     if (!this.checkActionBudget(line)) return;
     if (this.checkStandingLaserHazard(line)) return;
 
-    if (this.carryingId) {
-      this.log(line, 'Uwaga: dron już przenosi ładunek — najpierw go odłóż (drop).');
+    if (this.carryingIds.length >= this.cargoCapacity) {
+      this.log(
+        line,
+        this.cargoCapacity > 1
+          ? `Uwaga: ładownia pełna (${this.carryingIds.length}/${this.cargoCapacity}) — zrzuć ładunek na D (drop).`
+          : 'Uwaga: dron już przenosi ładunek — najpierw go odłóż (drop).'
+      );
       return;
     }
 
@@ -1075,7 +1116,8 @@ export class DroneSimulator {
     }
 
     pkg.carried = true;
-    this.carryingId = pkg.id;
+    this.carryingIds.push(pkg.id);
+    this.carryingId = this.carryingIds[0] ?? null;
     this.droppedOutsideDropzone.delete(pkg.id);
     this.steps++;
     this.turn++;
@@ -1093,7 +1135,9 @@ export class DroneSimulator {
       line,
       turn: this.turn,
       packageId: pkg.id,
-      message: `Podniesiono ładunek #${pkg.id}${typeLabel}.`,
+      message: `Podniesiono ładunek #${pkg.id}${typeLabel}${
+        this.cargoCapacity > 1 ? ` (ładownia ${this.carryingIds.length}/${this.cargoCapacity})` : ''
+      }.`,
       variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
     });
@@ -1104,37 +1148,52 @@ export class DroneSimulator {
     if (!this.checkActionBudget(line)) return;
     if (this.checkStandingLaserHazard(line)) return;
 
-    if (!this.carryingId) {
+    if (this.carryingIds.length === 0) {
       this.log(line, 'Uwaga: dron nie przenosi żadnej paczki.');
       return;
     }
 
-    const pkg = this.packages.find((p) => p.id === this.carryingId);
-    this.carryingId = null;
+    const isFarmSilo = this.level.id.startsWith('farm-');
+    const onDropTile = this.getTile(this.droneX, this.droneY) === 'dropzone';
+    const idsToDrop = onDropTile && (isFarmSilo || this.cargoCapacity > 1)
+      ? [...this.carryingIds]
+      : [this.carryingIds[this.carryingIds.length - 1]];
 
-    if (pkg) {
+    const droppedPkgs: PackageState[] = [];
+    for (const dropId of idsToDrop) {
+      const idx = this.carryingIds.indexOf(dropId);
+      if (idx >= 0) this.carryingIds.splice(idx, 1);
+      const pkg = this.packages.find((p) => p.id === dropId);
+      if (!pkg) continue;
+
       pkg.carried = false;
       pkg.x = this.droneX;
       pkg.y = this.droneY;
-      const alreadyOccupied = this.packages.some(
-        (other) =>
-          other.id !== pkg.id &&
-          other.delivered &&
-          other.x === this.droneX &&
-          other.y === this.droneY
-      );
-      const validDropzone = this.getTile(this.droneX, this.droneY) === 'dropzone' && !alreadyOccupied;
+
+      const alreadyOccupied =
+        !isFarmSilo &&
+        this.packages.some(
+          (other) =>
+            other.id !== pkg.id &&
+            other.delivered &&
+            other.x === this.droneX &&
+            other.y === this.droneY
+        );
+      const validDropzone = onDropTile && !alreadyOccupied;
 
       if (validDropzone) {
         pkg.delivered = true;
         this.droppedOutsideDropzone.delete(pkg.id);
+        droppedPkgs.push(pkg);
       } else if (pkg.weight === 'fragile') {
         pkg.damaged = true;
+        this.carryingId = this.carryingIds[0] ?? null;
         this.steps++;
         this.turn++;
         this.terminated = true;
         this.failureReason = `Delikatny ładunek #${pkg.id} został uszkodzony — zrzucono poza strefą D!`;
-        this.failureHint = 'Sprawdź on_dropzone() przed wywołaniem drop(). Delikatne ładunki wymagają miękkiej strefy D.';
+        this.failureHint =
+          'Sprawdź on_dropzone() przed wywołaniem drop(). Delikatne ładunki wymagają miękkiej strefy D.';
         this.failureConditionContext = `on_dropzone()=false na (${this.droneX},${this.droneY})`;
         this.failureLine = line;
         this.pushEvent({
@@ -1150,22 +1209,29 @@ export class DroneSimulator {
         return;
       } else {
         this.droppedOutsideDropzone.add(pkg.id);
+        droppedPkgs.push(pkg);
       }
     }
 
+    this.carryingId = this.carryingIds[0] ?? null;
     this.steps++;
     this.turn++;
     this.pushGhostPoint();
 
-    const msg = pkg?.delivered
-      ? `Dostarczono ładunek #${pkg.id} poprawnie na strefę zrzutu D!`
-      : `Uwaga: odłożono ładunek #${pkg?.id ?? ''} POZA strefą zrzutu D (${this.droneX}, ${this.droneY}) — nie zaliczono dostawy!`;
+    const firstPkg = droppedPkgs[0];
+    const deliveredCount = droppedPkgs.filter((p) => p.delivered).length;
+    const msg =
+      deliveredCount > 1
+        ? `Dostarczono ${deliveredCount} ładunki jednocześnie na silos/strefę D!`
+        : firstPkg?.delivered
+        ? `Dostarczono ładunek #${firstPkg.id} poprawnie na strefę zrzutu D!`
+        : `Uwaga: odłożono ładunek #${firstPkg?.id ?? ''} POZA strefą zrzutu D (${this.droneX}, ${this.droneY}) — nie zaliczono dostawy!`;
 
     this.pushEvent({
       type: 'drop',
       line,
       turn: this.turn,
-      packageId: pkg?.id,
+      packageId: firstPkg?.id,
       message: msg,
       variables: this.captureVariables(),
       snapshot: this.getSnapshot(),
@@ -1173,6 +1239,221 @@ export class DroneSimulator {
 
     this.tickTimedGates(line);
     this.maybeCompleteVictory(line);
+  }
+
+  // --- UNLOCKABLE ACTIVE SKILLS (Farma & Kontrakty) ---
+
+  private ensureSkill(skill: DroneSkillId, name: string, cost: number, line: number): boolean {
+    if (this.unlockedSkills.has(skill)) return true;
+    this.log(
+      line,
+      `Umiejętność "${name}" jest zablokowana — odblokuj ją w trybie Farma & Kontrakty (sklep ulepszeń, koszt ${cost} pkt).`
+    );
+    return false;
+  }
+
+  turboMove(line: number): void {
+    if (!this.checkActionBudget(line)) return;
+    if (!this.ensureSkill('skill_turbo', 'Turbo-Przelot', 100, line)) return;
+
+    const fromX = this.droneX;
+    const fromY = this.droneY;
+    const delta = DIR_DELTAS[this.droneDir];
+    const midX = fromX + delta.dx;
+    const midY = fromY + delta.dy;
+    const toX = fromX + delta.dx * 2;
+    const toY = fromY + delta.dy * 2;
+
+    if (this.isBlocked(midX, midY) || this.isBlocked(toX, toY)) {
+      this.log(line, 'Turbo-Przelot wymaga 2 wolnych pól przed dronem — wykonuję zwykły ruch.');
+      this.move(line);
+      return;
+    }
+
+    const laserMid = this.getLaserAt(midX, midY);
+    const laserEnd = this.getLaserAt(toX, toY);
+    if (
+      (laserMid && isLaserActiveAtTurn(laserMid, this.turn)) ||
+      (laserEnd && isLaserActiveAtTurn(laserEnd, this.turn))
+    ) {
+      this.terminated = true;
+      this.failureReason = 'Dron wleciał na Turbo w aktywną wiązkę lasera!';
+      this.failureHint = 'Sprawdź laser_ahead() przed wywołaniem turbo_move().';
+      this.failureLine = line;
+      this.pushEvent({
+        type: 'laser_hit',
+        line,
+        turn: this.turn,
+        fromX,
+        fromY,
+        toX,
+        toY,
+        message: this.failureReason,
+        hint: this.failureHint,
+        variables: this.captureVariables(),
+        snapshot: this.getSnapshot(),
+      });
+      return;
+    }
+
+    const cost = this.ecoLevel >= 3 ? 0 : 1;
+    if (this.maxBattery !== null && this.battery < cost) {
+      this.move(line);
+      return;
+    }
+
+    this.droneX = toX;
+    this.droneY = toY;
+    this.movesMade++;
+    this.syncCarriedPositions(toX, toY);
+    this.energyUsed += cost;
+    if (this.maxBattery !== null) {
+      this.battery = Math.max(0, this.battery - cost);
+    }
+    this.steps++;
+    this.turn++;
+    if (this.level.fogOfWar) {
+      this.revealAround(midX, midY, 1);
+      this.revealAround(toX, toY, 1);
+    }
+    this.pushGhostPoint();
+    this.pushEvent({
+      type: 'turbo_move',
+      line,
+      turn: this.turn,
+      fromX,
+      fromY,
+      toX,
+      toY,
+      fromDir: this.droneDir,
+      toDir: this.droneDir,
+      message: `Turbo-Przelot: skok o 2 pola na (${toX}, ${toY}) za ${cost} baterii!`,
+      variables: this.captureVariables(),
+      snapshot: this.getSnapshot(),
+    });
+    this.tickTimedGates(line);
+    this.maybeCompleteVictory(line);
+  }
+
+  pulseScan(line: number): number {
+    if (!this.checkActionBudget(line)) return 0;
+    if (this.checkStandingLaserHazard(line)) return 0;
+    if (!this.ensureSkill('skill_pulse', 'Skan / Nawadnianie 360°', 130, line)) return 0;
+
+    if (this.level.fogOfWar) {
+      this.revealAround(this.droneX, this.droneY, 2);
+    }
+
+    const targets: [number, number][] = [
+      [this.droneX, this.droneY],
+      [this.droneX + 1, this.droneY],
+      [this.droneX - 1, this.droneY],
+      [this.droneX, this.droneY + 1],
+      [this.droneX, this.droneY - 1],
+    ];
+    let newlyScanned = 0;
+    for (const [tx, ty] of targets) {
+      if (!this.inBounds(tx, ty)) continue;
+      const key = posKey(tx, ty);
+      if (this.getTile(tx, ty) === 'scanzone' && !this.scannedZones.has(key)) {
+        this.scannedZones.add(key);
+        newlyScanned++;
+      }
+    }
+
+    this.steps++;
+    this.turn++;
+    this.pushGhostPoint();
+    this.pushEvent({
+      type: 'pulse_scan',
+      line,
+      turn: this.turn,
+      message:
+        newlyScanned > 0
+          ? `Skan 360°: objęto ${newlyScanned} sektor(y) (${this.scannedZones.size}/${this.totalScanZones})!`
+          : 'Skan 360° wykonany (brak nowych sektorów Z w zasięgu).',
+      variables: this.captureVariables(),
+      snapshot: this.getSnapshot(),
+    });
+    this.tickTimedGates(line);
+    this.maybeCompleteVictory(line);
+    return newlyScanned;
+  }
+
+  magnetPull(line: number): boolean {
+    if (!this.checkActionBudget(line)) return false;
+    if (this.checkStandingLaserHazard(line)) return false;
+    if (!this.ensureSkill('skill_magnet', 'Chwytak Magnetyczny', 160, line)) return false;
+
+    if (this.carryingIds.length >= this.cargoCapacity) {
+      this.log(line, `Ładownia pełna (${this.carryingIds.length}/${this.cargoCapacity}) — najpierw zrzuć ładunek na D.`);
+      return false;
+    }
+
+    const { x: ax, y: ay } = this.tileInRelativeDir(0);
+    const pkg =
+      this.packages.find(
+        (p) => !p.carried && !p.delivered && !p.damaged && p.x === ax && p.y === ay
+      ) ??
+      this.packages.find(
+        (p) => !p.carried && !p.delivered && !p.damaged && p.x === this.droneX && p.y === this.droneY
+      );
+
+    if (!pkg) {
+      this.log(line, `Chwytak Magnetyczny: brak paczki/plonu na polu (${ax}, ${ay}) ani pod dronem.`);
+      return false;
+    }
+
+    pkg.carried = true;
+    pkg.x = this.droneX;
+    pkg.y = this.droneY;
+    this.carryingIds.push(pkg.id);
+    this.carryingId = this.carryingIds[0] ?? null;
+    this.droppedOutsideDropzone.delete(pkg.id);
+    this.steps++;
+    this.turn++;
+    this.pushGhostPoint();
+
+    this.pushEvent({
+      type: 'magnet_pull',
+      line,
+      turn: this.turn,
+      packageId: pkg.id,
+      message: `Chwytak Magnetyczny przyciągnął ładunek #${pkg.id} (ładownia ${this.carryingIds.length}/${this.cargoCapacity})!`,
+      variables: this.captureVariables(),
+      snapshot: this.getSnapshot(),
+    });
+    this.tickTimedGates(line);
+    return true;
+  }
+
+  solarCharge(line: number): void {
+    if (!this.checkActionBudget(line)) return;
+    if (this.checkStandingLaserHazard(line)) return;
+    if (!this.ensureSkill('skill_solar', 'Doładowanie Solarne', 200, line)) return;
+
+    if (this.solarCooldown > 0) {
+      this.log(line, `Panel solarny ładuje kondensator — gotowy za ${this.solarCooldown} tur.`);
+      return;
+    }
+
+    const gain = 6;
+    const cap = this.maxBattery ?? 100;
+    this.battery = Math.min(cap, this.battery + gain);
+    this.solarCooldown = 7; // decremented by 1 at end of this turn -> 6 full turns cooldown
+    this.steps++;
+    this.turn++;
+    this.pushGhostPoint();
+
+    this.pushEvent({
+      type: 'solar_charge',
+      line,
+      turn: this.turn,
+      message: `Doładowanie Solarne: +${gain} baterii (${this.battery}/${cap})!`,
+      variables: this.captureVariables(),
+      snapshot: this.getSnapshot(),
+    });
+    this.tickTimedGates(line);
   }
 
   activate(line: number): void {

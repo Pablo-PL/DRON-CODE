@@ -7,6 +7,7 @@ import {
   LevelDef,
   PackageWeight,
   SimEvent,
+  TimeOfDay,
   UiMode,
   WindMode,
   WorldSnapshot,
@@ -21,6 +22,7 @@ import {
   PBRSurface,
   SharedPropTextures,
 } from './textures';
+import { buildTimeOfDayPMREM, LivingBaseEnvironment } from './environment';
 
 const TILE_SIZE = 1.25;
 
@@ -151,17 +153,13 @@ export class DroneScene {
   private pausedForHiddenTab = false;
   private contextLost = false;
 
-  // Lights & Atmospheric Backdrop
+  // Lights & Living World Environment
   private hemiLight!: THREE.HemisphereLight;
   private keyLight!: THREE.DirectionalLight;
   private rimLight!: THREE.DirectionalLight;
-  private skyDome!: THREE.Mesh;
-  private skyMat!: THREE.MeshBasicMaterial;
-  private motePoints: THREE.Points | null = null;
-  private moteMat: THREE.PointsMaterial | null = null;
-  private moteSpeeds: Float32Array = new Float32Array(0);
-  private perimeterBeacons: THREE.MeshStandardMaterial[] = [];
+  private worldEnv!: LivingBaseEnvironment;
   private envRenderTarget: THREE.WebGLRenderTarget | null = null;
+  private dustSpawnCooldown = 0;
 
   private arenaGroup = new THREE.Group();
   private fxGroup = new THREE.Group();
@@ -183,6 +181,7 @@ export class DroneScene {
   private lastSnapshot: WorldSnapshot | null = null;
   private themeId: WorldThemeId = 'lab';
   private uiMode: UiMode = 'light';
+  private timeOfDay: TimeOfDay = 'day';
   private activeTheme: WorldThemeMeta = getWorldTheme('lab');
 
   private offsetX = 0;
@@ -198,6 +197,7 @@ export class DroneScene {
   private windVisuals: WindVisual[] = [];
   private fogMap = new Map<string, THREE.Mesh>();
   private goalRings: THREE.Mesh[] = [];
+  private goalBeams: THREE.Mesh[] = [];
   private chargerRings: THREE.Mesh[] = [];
   private dropzoneMarkers: THREE.Mesh[] = [];
 
@@ -264,7 +264,7 @@ export class DroneScene {
   private currentYaw = 0;
   private currentThrottle = 0.2;
   private victoryMode = false;
-  private carriedPackageId: string | null = null;
+  private carriedPackageIds = new Set<string>();
   private prevMoveChained = false;
   private nextMoveChained = false;
 
@@ -312,30 +312,30 @@ export class DroneScene {
     this.callbacks = callbacks;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(this.activeTheme.palette.lightBg);
-    this.scene.fog = new THREE.Fog(this.activeTheme.palette.lightBg, 19, 50);
+    this.scene.background = new THREE.Color(0x7b98b6);
+    this.scene.fog = new THREE.FogExp2(0x8ea6bd, 0.0125);
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
 
-    this.camera = new THREE.PerspectiveCamera(38, w / h, 0.1, 140);
+    this.camera = new THREE.PerspectiveCamera(38, w / h, 0.1, 190);
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
     });
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.06;
     container.appendChild(this.renderer.domElement);
 
     this.sharedTex = getSharedPropTextures();
 
     this.setupEnvironment();
     this.setupLights();
-    this.setupSkyAndMotes();
+    this.worldEnv = new LivingBaseEnvironment(this.scene);
 
     this.scene.add(this.arenaGroup);
     this.scene.add(this.trailGroup);
@@ -381,9 +381,9 @@ export class DroneScene {
     this.controls.minAzimuthAngle = -Math.PI * 0.42;
     this.controls.maxAzimuthAngle = Math.PI * 0.42;
     this.controls.minPolarAngle = Math.PI * 0.08;
-    this.controls.maxPolarAngle = Math.PI * 0.42;
+    this.controls.maxPolarAngle = Math.PI * 0.455;
     this.controls.minDistance = 4.0;
-    this.controls.maxDistance = 26;
+    this.controls.maxDistance = 30;
 
     this.controls.addEventListener('start', () => {
       this.cameraResetAnim = null;
@@ -485,144 +485,62 @@ export class DroneScene {
 
   private setupEnvironment(): void {
     this.envRenderTarget?.dispose();
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color(0x283240);
-
-    // Overhead twin studio/hangar light strips for crisp specular reflections on brushed metal & carbon fiber
-    const stripMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
-    for (const zOff of [-5, 5]) {
-      const strip = new THREE.Mesh(new THREE.PlaneGeometry(22, 4.5), stripMat);
-      strip.position.set(0, 13, zOff);
-      strip.rotation.x = Math.PI / 2;
-      envScene.add(strip);
-    }
-
-    const warmPanel = new THREE.Mesh(
-      new THREE.PlaneGeometry(14, 7),
-      new THREE.MeshBasicMaterial({ color: 0xffe8c8, side: THREE.DoubleSide })
-    );
-    warmPanel.position.set(-14, 5.5, 8);
-    warmPanel.lookAt(0, 0, 0);
-    envScene.add(warmPanel);
-
-    const coolPanel = new THREE.Mesh(
-      new THREE.PlaneGeometry(14, 7),
-      new THREE.MeshBasicMaterial({ color: 0xc5defa, side: THREE.DoubleSide })
-    );
-    coolPanel.position.set(14, 6.5, -8);
-    coolPanel.lookAt(0, 0, 0);
-    envScene.add(coolPanel);
-
-    const floorBounce = new THREE.Mesh(
-      new THREE.PlaneGeometry(36, 36),
-      new THREE.MeshBasicMaterial({ color: 0x3b4452, side: THREE.DoubleSide })
-    );
-    floorBounce.position.set(0, -6, 0);
-    floorBounce.rotation.x = -Math.PI / 2;
-    envScene.add(floorBounce);
-
-    const envRT = pmrem.fromScene(envScene, 0.035);
+    const envRT = buildTimeOfDayPMREM(this.renderer, this.timeOfDay);
     this.envRenderTarget = envRT;
     this.scene.environment = envRT.texture;
-    pmrem.dispose();
   }
 
   private setupLights(): void {
-    this.hemiLight = new THREE.HemisphereLight(0xf8fafc, 0x7c8a9a, 1.05);
+    this.hemiLight = new THREE.HemisphereLight(0xdceafb, 0x3b444f, 0.95);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfff8ef, 2.0);
-    this.keyLight.position.set(9, 18, 11);
+    this.keyLight = new THREE.DirectionalLight(0xfff8ee, 2.38);
+    this.keyLight.position.set(14, 21, 13);
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(2048, 2048);
     this.keyLight.shadow.camera.near = 2;
-    this.keyLight.shadow.camera.far = 48;
+    this.keyLight.shadow.camera.far = 64;
     this.keyLight.shadow.bias = -0.0003;
-    this.keyLight.shadow.normalBias = 0.024;
+    this.keyLight.shadow.normalBias = 0.025;
     this.scene.add(this.keyLight);
 
-    this.rimLight = new THREE.DirectionalLight(0xb9d4f5, 0.88);
-    this.rimLight.position.set(-11, 10, -9);
+    this.rimLight = new THREE.DirectionalLight(0x92bcf0, 0.88);
+    this.rimLight.position.set(-14, 11, -11);
     this.scene.add(this.rimLight);
   }
 
-  private setupSkyAndMotes(): void {
-    const tex = getThemePBRTextures(this.themeId, this.uiMode);
-    this.skyMat = new THREE.MeshBasicMaterial({
-      map: tex.skyBackdrop,
-      side: THREE.BackSide,
-      fog: false,
-      depthWrite: false,
-    });
-    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(68, 28, 18), this.skyMat);
-    this.scene.add(this.skyDome);
+  setTimeOfDay(tod: TimeOfDay): void {
+    if (this.timeOfDay === tod) return;
+    this.timeOfDay = tod;
+    this.setupEnvironment();
+    this.applyLightingForTheme();
+  }
 
-    // Lightweight drifting atmospheric motes (dust/snow/pollen) for spatial depth
-    const count = 72;
-    const positions = new Float32Array(count * 3);
-    const speeds = new Float32Array(count);
-    for (let i = 0; i < count; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * 20;
-      positions[i * 3 + 1] = 0.4 + Math.random() * 5.2;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * 18;
-      speeds[i] = 0.14 + Math.random() * 0.24;
-    }
-    this.moteSpeeds = speeds;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    this.moteMat = new THREE.PointsMaterial({
-      map: this.sharedTex.moteSprite,
-      color: this.activeTheme.lighting.moteLight,
-      size: 0.15,
-      transparent: true,
-      opacity: 0.34,
-      depthWrite: false,
-      blending: THREE.NormalBlending,
-    });
-    this.motePoints = new THREE.Points(geo, this.moteMat);
-    this.scene.add(this.motePoints);
+  getTimeOfDay(): TimeOfDay {
+    return this.timeOfDay;
   }
 
   private applyLightingForTheme(): void {
-    const dark = this.uiMode === 'dark';
-    const bgHex = dark ? this.activeTheme.palette.darkBg : this.activeTheme.palette.lightBg;
-    (this.scene.background as THREE.Color).setHex(bgHex);
-    if (this.scene.fog instanceof THREE.Fog) {
-      this.scene.fog.color.setHex(bgHex);
-      this.scene.fog.near = dark ? 16 : 20;
-      this.scene.fog.far = dark ? 44 : 52;
+    const preset = this.worldEnv.applyTimeOfDay(this.timeOfDay, this.themeId);
+    (this.scene.background as THREE.Color).setHex(preset.bgHex);
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.setHex(preset.fogHex);
+      this.scene.fog.density = preset.fogDensity;
     }
 
-    const l = this.activeTheme.lighting;
-    if (dark) {
-      this.hemiLight.color.setHex(0xd4dde8);
-      this.hemiLight.groundColor.setHex(0x1b2028);
-      this.hemiLight.intensity = 0.92;
-      this.keyLight.color.setHex(l.darkKey);
-      this.keyLight.intensity = 2.15;
-      this.rimLight.color.setHex(l.darkRim);
-      this.rimLight.intensity = 0.98;
-      this.renderer.toneMappingExposure = 1.15;
-    } else {
-      this.hemiLight.color.setHex(0xffffff);
-      this.hemiLight.groundColor.setHex(0x8e9baa);
-      this.hemiLight.intensity = 1.04;
-      this.keyLight.color.setHex(l.lightKey);
-      this.keyLight.intensity = 1.92;
-      this.rimLight.color.setHex(l.lightRim);
-      this.rimLight.intensity = 0.78;
-      this.renderer.toneMappingExposure = 1.06;
-    }
+    this.hemiLight.color.setHex(preset.hemiSky);
+    this.hemiLight.groundColor.setHex(preset.hemiGround);
+    this.hemiLight.intensity = preset.hemiIntensity;
 
-    if (this.skyMat) {
-      this.skyMat.map = getThemePBRTextures(this.themeId, this.uiMode).skyBackdrop;
-      this.skyMat.needsUpdate = true;
-    }
-    if (this.moteMat) {
-      this.moteMat.color.setHex(dark ? l.moteDark : l.moteLight);
-      this.moteMat.opacity = dark ? 0.36 : 0.28;
-    }
+    this.keyLight.color.setHex(preset.sunColor);
+    this.keyLight.intensity = preset.sunIntensity;
+    this.keyLight.position.set(preset.sunPos[0], preset.sunPos[1], preset.sunPos[2]);
+
+    this.rimLight.color.setHex(preset.fillColor);
+    this.rimLight.intensity = preset.fillIntensity;
+    this.rimLight.position.set(preset.fillPos[0], preset.fillPos[1], preset.fillPos[2]);
+
+    this.renderer.toneMappingExposure = preset.exposure;
     this.trailNormalMat.color.setHex(this.activeTheme.palette.trail);
   }
 
@@ -732,7 +650,7 @@ export class DroneScene {
     this.boardWorldW = level.width * TILE_SIZE + 0.55;
     this.boardWorldD = level.height * TILE_SIZE + 0.55;
 
-    const shadowHalf = Math.max(this.boardWorldW, this.boardWorldD) * 0.88 + 1.5;
+    const shadowHalf = Math.max(this.boardWorldW, this.boardWorldD) * 1.15 + 3.8;
     this.keyLight.shadow.camera.left = -shadowHalf;
     this.keyLight.shadow.camera.right = shadowHalf;
     this.keyLight.shadow.camera.top = shadowHalf;
@@ -793,17 +711,17 @@ export class DroneScene {
     this.windVisuals = [];
     this.fogMap.clear();
     this.goalRings = [];
+    this.goalBeams = [];
     this.chargerRings = [];
     this.dropzoneMarkers = [];
-    this.perimeterBeacons = [];
-    this.carriedPackageId = null;
+    this.carriedPackageIds.clear();
 
     const pal = this.activeTheme.palette;
     const tex = getThemePBRTextures(this.themeId, this.uiMode);
     const dark = this.uiMode === 'dark';
 
-    // 1. Grounded World Apron Deck, Textured Arena Plinth & Theme Environment Architecture
-    this.buildWorldSurroundings(tex, dark);
+    // 1. Living Drone-Base Surroundings (rolling hills, sectors, roads, fence, hangars, silos, turbines, radars)
+    this.worldEnv.rebuild(this.boardWorldW, this.boardWorldD, this.themeId, this.uiMode, this.timeOfDay);
 
     // Timed gate durations lookup
     const gateDurations = new Map<string, number>();
@@ -990,255 +908,25 @@ export class DroneScene {
     }
   }
 
-  private buildWorldSurroundings(tex: ReturnType<typeof getThemePBRTextures>, dark: boolean): void {
-    const pal = this.activeTheme.palette;
-
-    // 1. Expansive Grounded World Floor / Apron fading smoothly into themed distance fog
-    const apronMat = this.makePBRMat(tex.apron, {
-      metalness: this.themeId === 'lab' ? 0.16 : 0.06,
-      roughness: 0.92,
-      bumpScale: 0.048,
+  private createContactShadow(size: number, opacity = 0.48): THREE.Mesh {
+    const geo = new THREE.PlaneGeometry(size, size);
+    geo.rotateX(-Math.PI / 2);
+    const mat = new THREE.MeshBasicMaterial({
+      map: this.sharedTex.softShadow,
+      transparent: true,
+      opacity,
+      depthWrite: false,
     });
-    const apron = new THREE.Mesh(new THREE.PlaneGeometry(76, 76), apronMat);
-    apron.rotation.x = -Math.PI / 2;
-    apron.position.y = -0.39;
-    apron.receiveShadow = true;
-    this.arenaGroup.add(apron);
-
-    // 2. Heavy Textured Arena Plinth (riveted steel sides + solid deck top)
-    const plinthTopMat = new THREE.MeshStandardMaterial({
-      color: dark ? 0x1e2228 : pal.plinth,
-      map: this.sharedTex.diamondPlate.map,
-      bumpMap: this.sharedTex.diamondPlate.bumpMap,
-      bumpScale: 0.02,
-      roughnessMap: this.sharedTex.diamondPlate.roughnessMap,
-      metalness: 0.45,
-      roughness: 0.72,
-    });
-    const plinthSideMat = this.makePBRMat(tex.plinthSide, {
-      metalness: 0.45,
-      roughness: 0.68,
-      bumpScale: 0.038,
-    });
-    const plinth = new THREE.Mesh(
-      new THREE.BoxGeometry(this.boardWorldW + 0.22, 0.36, this.boardWorldD + 0.22),
-      [plinthSideMat, plinthSideMat, plinthTopMat, plinthTopMat, plinthSideMat, plinthSideMat]
-    );
-    plinth.position.y = -0.2;
-    plinth.receiveShadow = true;
-    plinth.castShadow = true;
-    this.arenaGroup.add(plinth);
-
-    // Outer stepped foundation curb on the apron
-    const curb = new THREE.Mesh(
-      new THREE.BoxGeometry(this.boardWorldW + 0.68, 0.08, this.boardWorldD + 0.68),
-      new THREE.MeshStandardMaterial({
-        color: dark ? 0x22272f : 0x56606d,
-        map: this.sharedTex.diamondPlate.map,
-        bumpMap: this.sharedTex.diamondPlate.bumpMap,
-        bumpScale: 0.022,
-        metalness: 0.38,
-        roughness: 0.72,
-      })
-    );
-    curb.position.y = -0.35;
-    curb.receiveShadow = true;
-    this.arenaGroup.add(curb);
-
-    // 3. Theme-Specific Perimeter Architecture (pure environmental framing outside gameplay tiles)
-    const hx = this.boardWorldW * 0.5 + 0.78;
-    const hz = this.boardWorldD * 0.5 + 0.78;
-    const corners: [number, number][] = [
-      [-hx, -hz],
-      [hx, -hz],
-      [-hx, hz],
-      [hx, hz],
-    ];
-
-    const metalPostMat = this.makePBRMat(this.sharedTex.hazardMetal, {
-      metalness: 0.6,
-      roughness: 0.58,
-      bumpScale: 0.025,
-    });
-    const darkSteelMat = this.makePBRMat(this.sharedTex.droneBrushed, {
-      color: 0x2d3540,
-      metalness: 0.68,
-      roughness: 0.48,
-      bumpScale: 0.015,
-    });
-
-    if (this.themeId === 'lab') {
-      // Robotics Cleanroom Floodlight & Sensor Stanchions at corners
-      for (const [cx, cz] of corners) {
-        const g = new THREE.Group();
-        g.position.set(cx, -0.39, cz);
-        g.lookAt(0, -0.39, 0);
-
-        const base = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.3, 0.22, 8), darkSteelMat);
-        base.position.y = 0.11;
-        base.castShadow = true;
-        g.add(base);
-
-        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.085, 1.85, 10), metalPostMat);
-        mast.position.y = 1.05;
-        mast.castShadow = true;
-        g.add(mast);
-
-        const head = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.14, 0.24), darkSteelMat);
-        head.position.set(0, 1.98, 0.12);
-        head.rotation.x = 0.45;
-        head.castShadow = true;
-        g.add(head);
-
-        const lampMat = new THREE.MeshStandardMaterial({
-          color: 0xf8fafc,
-          emissive: 0xdbeafe,
-          emissiveIntensity: dark ? 1.5 : 0.8,
-          roughness: 0.2,
-        });
-        const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.04, 0.18), lampMat);
-        lamp.position.set(0, 1.92, 0.14);
-        lamp.rotation.x = 0.45;
-        g.add(lamp);
-
-        const beaconMat = new THREE.MeshStandardMaterial({
-          color: pal.conduit,
-          emissive: pal.conduit,
-          emissiveIntensity: 0.9,
-        });
-        const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), beaconMat);
-        beacon.position.set(0, 2.1, 0);
-        g.add(beacon);
-        this.perimeterBeacons.push(beaconMat);
-
-        this.arenaGroup.add(g);
-      }
-    } else if (this.themeId === 'logistics') {
-      // Industrial Safety Bollards + Decorative Freight Crates stacked on outer apron
-      const bollardMat = this.makePBRMat(this.sharedTex.hazardMetal, {
-        color: 0xf59e0b,
-        metalness: 0.45,
-        roughness: 0.55,
-      });
-      for (const [cx, cz] of corners) {
-        const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.95, 12), bollardMat);
-        bollard.position.set(cx, 0.08, cz);
-        bollard.castShadow = true;
-        bollard.receiveShadow = true;
-        this.arenaGroup.add(bollard);
-
-        const cap = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), darkSteelMat);
-        cap.position.set(cx, 0.56, cz);
-        this.arenaGroup.add(cap);
-      }
-      // Background cargo pallet stacks outside north/west edges
-      const crateMat = this.makePBRMat(this.sharedTex.cardboard, {
-        metalness: 0.06,
-        roughness: 0.9,
-        bumpScale: 0.025,
-      });
-      const stacks: [number, number, number, number][] = [
-        [-hx - 0.9, -hz + 0.6, 0.72, 0.15],
-        [-hx - 1.1, -hz + 1.5, 0.56, -0.25],
-        [hx + 0.95, -hz + 0.4, 0.78, 0.3],
-        [hx + 0.85, hz - 0.9, 0.62, -0.1],
-      ];
-      for (const [sx, sz, size, rot] of stacks) {
-        const box = new THREE.Mesh(new THREE.BoxGeometry(size, size * 0.78, size * 0.9), crateMat);
-        box.position.set(sx, -0.39 + size * 0.39, sz);
-        box.rotation.y = rot;
-        box.castShadow = true;
-        box.receiveShadow = true;
-        this.arenaGroup.add(box);
-      }
-    } else if (this.themeId === 'rescue') {
-      // Emergency Rescue Beacon Tripods & Concrete Perimeter Bumpers
-      for (const [cx, cz] of corners) {
-        const g = new THREE.Group();
-        g.position.set(cx, -0.39, cz);
-        g.lookAt(0, -0.39, 0);
-
-        const stand = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.24, 0.55, 6), metalPostMat);
-        stand.position.y = 0.275;
-        stand.castShadow = true;
-        g.add(stand);
-
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 1.45, 8), darkSteelMat);
-        pole.position.y = 1.1;
-        pole.castShadow = true;
-        g.add(pole);
-
-        const beaconMat = new THREE.MeshStandardMaterial({
-          color: 0xc42828,
-          emissive: 0xdc2626,
-          emissiveIntensity: 1.4,
-          roughness: 0.2,
-        });
-        const dome = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.18, 12), beaconMat);
-        dome.position.y = 1.88;
-        g.add(dome);
-        this.perimeterBeacons.push(beaconMat);
-
-        this.arenaGroup.add(g);
-      }
-    } else {
-      // Eco-Patrol: Solar Telemetry Masts + Stylized Evergreen Pines & Mossy Boulders outside arena
-      const trunkMat = new THREE.MeshStandardMaterial({ color: 0x563f2a, roughness: 0.92 });
-      const foliageMat = new THREE.MeshStandardMaterial({
-        color: dark ? 0x2a4f2d : 0x356939,
-        roughness: 0.88,
-      });
-      const rockMat = this.makePBRMat(tex.floorA, {
-        color: dark ? 0x5a635c : 0x8f978e,
-        roughness: 0.94,
-        metalness: 0.04,
-        bumpScale: 0.05,
-      });
-
-      const treeSpots: [number, number, number][] = [
-        [-hx - 1.1, -hz - 0.6, 1.15],
-        [-hx - 1.6, 0.4, 0.92],
-        [-hx - 0.9, hz + 0.8, 1.05],
-        [hx + 1.1, -hz - 0.5, 1.2],
-        [hx + 1.4, 0.8, 0.88],
-        [hx + 0.95, hz + 0.7, 1.0],
-        [0, -hz - 1.4, 1.08],
-      ];
-      for (const [tx, tz, sc] of treeSpots) {
-        const tree = new THREE.Group();
-        tree.position.set(tx, -0.39, tz);
-        const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.08 * sc, 0.13 * sc, 0.7 * sc, 7), trunkMat);
-        trunk.position.y = 0.35 * sc;
-        trunk.castShadow = true;
-        tree.add(trunk);
-
-        const c1 = new THREE.Mesh(new THREE.ConeGeometry(0.55 * sc, 1.05 * sc, 7), foliageMat);
-        c1.position.y = 1.05 * sc;
-        c1.castShadow = true;
-        const c2 = new THREE.Mesh(new THREE.ConeGeometry(0.42 * sc, 0.85 * sc, 7), foliageMat);
-        c2.position.y = 1.62 * sc;
-        c2.castShadow = true;
-        tree.add(c1, c2);
-        this.arenaGroup.add(tree);
-      }
-
-      // Mossy corner boulders
-      for (const [cx, cz] of corners) {
-        const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 0), rockMat);
-        rock.scale.set(1.25, 0.68, 1.05);
-        rock.position.set(cx * 1.02, -0.22, cz * 1.02);
-        rock.rotation.set(cx, cz, 0.3);
-        rock.castShadow = true;
-        rock.receiveShadow = true;
-        this.arenaGroup.add(rock);
-      }
-    }
+    const m = new THREE.Mesh(geo, mat);
+    m.position.y = 0.011;
+    return m;
   }
 
   private buildGoalProp(wx: number, wz: number, helipadTex: PBRSurface): void {
     const pal = this.activeTheme.palette;
     const group = new THREE.Group();
     group.position.set(wx, 0, wz);
+    group.add(this.createContactShadow(1.22, 0.42));
 
     const padSideMat = this.makePBRMat(this.sharedTex.diamondPlate, {
       color: 0x3b4450,
@@ -1264,41 +952,57 @@ export class DroneScene {
     const ledMat = new THREE.MeshStandardMaterial({
       color: pal.goalRing,
       emissive: pal.goalRing,
-      emissiveIntensity: 1.35,
+      emissiveIntensity: 1.45,
       roughness: 0.2,
     });
     for (let i = 0; i < 4; i++) {
       const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
-      const led = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.042, 0.05, 8), ledMat);
+      const led = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.042, 0.055, 8), ledMat);
       led.position.set(Math.cos(a) * 0.51, 0.06, Math.sin(a) * 0.51);
       group.add(led);
     }
 
     const holoRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.43, 0.02, 8, 28),
+      new THREE.TorusGeometry(0.43, 0.022, 8, 28),
       new THREE.MeshStandardMaterial({
         color: pal.goalRing,
         emissive: pal.goalRing,
-        emissiveIntensity: 0.9,
+        emissiveIntensity: 1.05,
       })
     );
     holoRing.rotation.x = Math.PI / 2;
-    holoRing.position.y = 0.22;
+    holoRing.position.y = 0.24;
     group.add(holoRing);
     this.goalRings.push(holoRing);
 
+    // Subtle illuminated vertical sky-marker beam over Goal G
     const beam = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.36, 0.43, 0.88, 18, 1, true),
+      new THREE.CylinderGeometry(0.28, 0.45, 2.2, 20, 1, true),
       new THREE.MeshBasicMaterial({
         color: pal.goalRing,
         transparent: true,
-        opacity: 0.12,
+        opacity: 0.14,
         side: THREE.DoubleSide,
         depthWrite: false,
       })
     );
-    beam.position.y = 0.45;
+    beam.position.y = 1.12;
     group.add(beam);
+    this.goalBeams.push(beam);
+
+    // Elevated floating telemetry diamond marker above Goal G
+    const marker = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.11, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: pal.goalRing,
+        emissiveIntensity: 1.25,
+        roughness: 0.2,
+      })
+    );
+    marker.position.y = 1.48;
+    group.add(marker);
+    this.chargerRings.push(marker);
 
     this.arenaGroup.add(group);
   }
@@ -1307,6 +1011,7 @@ export class DroneScene {
     const pal = this.activeTheme.palette;
     const group = new THREE.Group();
     group.position.set(wx, 0, wz);
+    group.add(this.createContactShadow(1.24, 0.44));
 
     const baseMat = this.makePBRMat(dropzoneTex, {
       metalness: 0.34,
@@ -1321,7 +1026,7 @@ export class DroneScene {
     const frameMat = new THREE.MeshStandardMaterial({
       color: pal.dropzoneRing,
       emissive: pal.dropzoneRing,
-      emissiveIntensity: 0.65,
+      emissiveIntensity: 0.75,
     });
     // 4 Corner illuminated cargo locator diodes
     for (const [cx, cz] of [
@@ -1330,7 +1035,7 @@ export class DroneScene {
       [-0.44, 0.44],
       [0.44, 0.44],
     ]) {
-      const diode = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 0.08), frameMat);
+      const diode = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.045, 0.08), frameMat);
       diode.position.set(cx, 0.06, cz);
       group.add(diode);
     }
@@ -1349,6 +1054,7 @@ export class DroneScene {
     const pal = this.activeTheme.palette;
     const group = new THREE.Group();
     group.position.set(wx, 0, wz);
+    group.add(this.createContactShadow(1.18, 0.46));
 
     const padSideMat = this.makePBRMat(this.sharedTex.diamondPlate, {
       color: 0x3b4852,
@@ -1360,7 +1066,7 @@ export class DroneScene {
       roughness: 0.56,
       bumpScale: 0.032,
       emissive: pal.chargerRing,
-      emissiveIntensity: 0.78,
+      emissiveIntensity: 0.85,
     });
     const pad = new THREE.Mesh(
       new THREE.CylinderGeometry(0.47, 0.52, 0.065, 24),
@@ -1376,7 +1082,7 @@ export class DroneScene {
       new THREE.MeshStandardMaterial({
         color: pal.chargerRing,
         emissive: pal.chargerRing,
-        emissiveIntensity: 0.9,
+        emissiveIntensity: 0.95,
       })
     );
     ring.rotation.x = Math.PI / 2;
@@ -1389,7 +1095,7 @@ export class DroneScene {
       new THREE.MeshStandardMaterial({
         color: pal.chargerRing,
         emissive: pal.chargerRing,
-        emissiveIntensity: 0.85,
+        emissiveIntensity: 0.9,
         metalness: 0.25,
         roughness: 0.18,
       })
@@ -1853,6 +1559,11 @@ export class DroneScene {
       group.add(shell, crystal);
     }
 
+    const pkgShadow = this.createContactShadow(0.84, 0.44);
+    pkgShadow.position.y = -0.285;
+    pkgShadow.name = 'pkgContactShadow';
+    group.add(pkgShadow);
+
     this.arenaGroup.add(group);
     this.packageMap.set(id, { id, group, accentMat, baseColor: baseHex, weight });
   }
@@ -2028,23 +1739,28 @@ export class DroneScene {
       }
     }
 
-    // Packages
+    // Packages (supports both single carry and multi-cargo bay upgrade stacking)
+    const carriedList = snap.packages.filter((p) => p.carried);
+    this.carriedPackageIds.clear();
     for (const pkg of snap.packages) {
       const vis = this.packageMap.get(pkg.id);
       if (!vis) continue;
+      const sh = vis.group.getObjectByName('pkgContactShadow');
 
       if (pkg.carried) {
-        if (this.carriedPackageId !== pkg.id) {
-          this.carriedPackageId = pkg.id;
+        const slotIdx = carriedList.findIndex((p) => p.id === pkg.id);
+        this.carriedPackageIds.add(pkg.id);
+        if (vis.group.parent !== this.drone.cargoMount) {
           this.drone.cargoMount.add(vis.group);
-          vis.group.position.set(0, 0, 0);
-          vis.group.scale.setScalar(0.84);
-          vis.group.rotation.set(0, 0, 0);
         }
+        const multi = carriedList.length > 1;
+        const sc = multi ? 0.62 : 0.84;
+        const spread = multi ? (slotIdx - (carriedList.length - 1) * 0.5) * 0.3 : 0;
+        vis.group.position.set(spread, multi ? -0.02 : 0, 0);
+        vis.group.scale.setScalar(sc);
+        vis.group.rotation.set(0, 0, 0);
+        if (sh) sh.visible = false;
       } else {
-        if (this.carriedPackageId === pkg.id) {
-          this.carriedPackageId = null;
-        }
         if (vis.group.parent !== this.arenaGroup) {
           this.arenaGroup.add(vis.group);
         }
@@ -2052,6 +1768,7 @@ export class DroneScene {
         vis.group.position.set(wp.x, pkg.delivered ? 0.2 : 0.3, wp.z);
         vis.group.scale.setScalar(1);
         vis.group.rotation.z = pkg.damaged ? 0.42 : 0;
+        if (sh) sh.visible = true;
       }
 
       if (pkg.damaged) {
@@ -2362,6 +2079,18 @@ export class DroneScene {
         rig.setStatusColor(isRival ? 0x38bdf8 : this.activeTheme.droneLivery.optic, 0.9);
         break;
       }
+      case 'turbo_move': {
+        this.eventDuration = 0.36;
+        if (!isRival && ev.fromX !== undefined && ev.fromY !== undefined) {
+          this.addTrailNode(ev.fromX, ev.fromY, 'boost');
+        }
+        const target = this.gridToWorld(targetGridX, targetGridY);
+        this.animEndPos.set(target.x, 0, target.z);
+        rig.setStatusColor(0x0284c7, 1.45);
+        this.spawnSparks(rig.root.position.x, 0.62, rig.root.position.z, 0x38bdf8, 12);
+        this.spawnRing(rig.root.position.x, 0.56, rig.root.position.z, 0x38bdf8, 1.6, 0.36);
+        break;
+      }
       case 'wind_push': {
         this.eventDuration = 0.28;
         if (!isRival && ev.fromX !== undefined && ev.fromY !== undefined) {
@@ -2380,23 +2109,21 @@ export class DroneScene {
         break;
       }
       case 'pickup':
+      case 'magnet_pull':
       case 'drop': {
-        this.eventDuration = 0.44;
-        rig.setStatusColor(isRival ? 0x38bdf8 : this.activeTheme.droneLivery.optic, 1.1);
-        this.spawnRing(
-          rig.root.position.x,
-          0.35,
-          rig.root.position.z,
-          ev.type === 'pickup' ? 0xd97706 : 0x1f7a4c,
-          1.1,
-          0.42
-        );
+        this.eventDuration = ev.type === 'magnet_pull' ? 0.48 : 0.44;
+        const burstHex =
+          ev.type === 'magnet_pull' ? 0x38bdf8 : ev.type === 'pickup' ? 0xd97706 : 0x1f7a4c;
+        rig.setStatusColor(burstHex, 1.25);
+        this.spawnRing(rig.root.position.x, 0.32, rig.root.position.z, burstHex, 1.45, 0.44);
+        this.spawnSparks(rig.root.position.x, 0.42, rig.root.position.z, burstHex, 10);
         break;
       }
       case 'activate': {
         this.eventDuration = 0.42;
-        rig.setStatusColor(0x1f7a4c, 1.1);
-        this.spawnRing(rig.root.position.x, 0.16, rig.root.position.z, 0x1f7a4c, 2.0, 0.55);
+        rig.setStatusColor(0x1f7a4c, 1.2);
+        this.spawnRing(rig.root.position.x, 0.16, rig.root.position.z, 0x1f7a4c, 2.2, 0.55);
+        this.spawnSparks(rig.root.position.x, 0.35, rig.root.position.z, 0x4ade80, 10);
         break;
       }
       case 'gate_close': {
@@ -2417,17 +2144,20 @@ export class DroneScene {
         }
         break;
       }
-      case 'charge': {
+      case 'charge':
+      case 'solar_charge': {
         this.eventDuration = 0.54;
+        const chHex = ev.type === 'solar_charge' ? 0xf59e0b : 0x1f7a4c;
         if (!isRival) this.addTrailNode(ev.snapshot.droneX, ev.snapshot.droneY, 'boost');
-        rig.setStatusColor(0x1f7a4c, 1.3);
+        rig.setStatusColor(chHex, 1.45);
+        this.spawnSparks(rig.root.position.x, 0.58, rig.root.position.z, chHex, 12);
         for (let i = 0; i < 3; i++) {
           this.spawnRing(
             rig.root.position.x,
             0.12 + i * 0.14,
             rig.root.position.z,
-            0x1f7a4c,
-            0.9,
+            chHex,
+            ev.type === 'solar_charge' ? 1.45 : 0.95,
             0.62,
             1.0
           );
@@ -2447,10 +2177,19 @@ export class DroneScene {
         );
         break;
       }
-      case 'scan': {
-        this.eventDuration = 0.46;
-        rig.setStatusColor(0x0d9488, 1.35);
-        this.spawnRing(rig.root.position.x, 0.52, rig.root.position.z, 0x2dd4bf, 3.2, 0.6);
+      case 'scan':
+      case 'pulse_scan': {
+        this.eventDuration = ev.type === 'pulse_scan' ? 0.56 : 0.46;
+        rig.setStatusColor(0x0d9488, 1.45);
+        this.spawnRing(
+          rig.root.position.x,
+          0.52,
+          rig.root.position.z,
+          0x2dd4bf,
+          ev.type === 'pulse_scan' ? 5.6 : 3.2,
+          0.66
+        );
+        this.spawnSparks(rig.root.position.x, 0.62, rig.root.position.z, 0x2dd4bf, ev.type === 'pulse_scan' ? 16 : 8);
         break;
       }
       case 'crash':
@@ -2508,7 +2247,7 @@ export class DroneScene {
     const isRival = ev.actorId === 'rival';
     const rig = isRival ? this.rivalDrone : this.drone;
 
-    if (ev.type === 'move' || ev.type === 'wind_push') {
+    if (ev.type === 'move' || ev.type === 'turbo_move' || ev.type === 'wind_push') {
       rig.root.position.copy(this.animEndPos);
     } else if (ev.type === 'crash' || ev.type === 'laser_hit' || ev.type === 'cargo_damaged') {
       rig.root.position.copy(this.animStartPos);
@@ -2566,6 +2305,14 @@ export class DroneScene {
         this.currentThrottle = 0.85;
         break;
       }
+      case 'turbo_move': {
+        const eased = easeInOutCubic(rawT);
+        rig.root.position.lerpVectors(this.animStartPos, this.animEndPos, eased);
+        pitch = -Math.sin(rawT * Math.PI) * 0.34;
+        alt = baseAlt + 0.08 + Math.sin(rawT * Math.PI) * 0.08;
+        this.currentThrottle = 1.0;
+        break;
+      }
       case 'wind_push': {
         const eased = evalHermiteMove(rawT, true, this.nextMoveChained);
         rig.root.position.lerpVectors(this.animStartPos, this.animEndPos, eased);
@@ -2587,14 +2334,16 @@ export class DroneScene {
         break;
       }
       case 'pickup':
+      case 'magnet_pull':
       case 'drop': {
         const dip = Math.sin(rawT * Math.PI);
-        alt = baseAlt - dip * 0.16;
-        rig.beamMat.opacity = dip * 0.38;
+        alt = baseAlt - dip * (ev.type === 'magnet_pull' ? 0.08 : 0.16);
+        pitch = ev.type === 'magnet_pull' ? -dip * 0.14 : microPitch;
+        rig.beamMat.opacity = dip * 0.45;
         if (rawT >= 0.5) {
           this.syncEnvironmentFromSnapshot(ev.snapshot, false);
         }
-        this.currentThrottle = 0.7;
+        this.currentThrottle = 0.72;
         break;
       }
       case 'sensor_fault': {
@@ -2602,9 +2351,13 @@ export class DroneScene {
         this.currentThrottle = 0.55;
         break;
       }
-      case 'charge': {
-        alt = baseAlt - 0.12 + Math.sin(rawT * Math.PI * 2) * 0.03;
-        this.currentThrottle = 0.5;
+      case 'charge':
+      case 'solar_charge': {
+        alt =
+          ev.type === 'solar_charge'
+            ? baseAlt + 0.14 * Math.sin(rawT * Math.PI)
+            : baseAlt - 0.12 + Math.sin(rawT * Math.PI * 2) * 0.03;
+        this.currentThrottle = 0.55;
         break;
       }
       case 'crash':
@@ -2747,38 +2500,55 @@ export class DroneScene {
     // Scroll plasma scanline texture on energy gates
     this.sharedTex.energyBarrier.offset.y = (this.sharedTex.energyBarrier.offset.y + dt * 0.42) % 1;
 
-    // Gentle drift of atmospheric dust/snow/pollen motes
-    if (this.motePoints) {
-      const posAttr = this.motePoints.geometry.getAttribute('position') as THREE.BufferAttribute;
-      const arr = posAttr.array as Float32Array;
-      const count = this.moteSpeeds.length;
-      const isSnow = this.themeId === 'rescue';
-      for (let i = 0; i < count; i++) {
-        const idx = i * 3;
-        if (isSnow) {
-          arr[idx + 1] -= dt * this.moteSpeeds[i] * 1.4;
-          arr[idx] += Math.sin(this.elapsed * 0.9 + i) * dt * 0.14;
-          if (arr[idx + 1] < 0.25) arr[idx + 1] = 5.4;
-        } else {
-          arr[idx + 1] += Math.sin(this.elapsed * 0.7 + i * 1.3) * dt * 0.08;
-          arr[idx] += dt * this.moteSpeeds[i] * 0.25;
-          if (arr[idx] > 10) arr[idx] = -10;
-        }
-      }
-      posAttr.needsUpdate = true;
+    // Update living drone-base surroundings (wind turbines, radars, pulsing beacons, ambient motes)
+    this.worldEnv.update(dt, this.elapsed);
+
+    // Subtle vertical beacon beam breathing over Goal G
+    const beamBase = this.timeOfDay === 'night' ? 0.2 : this.timeOfDay === 'golden' ? 0.16 : 0.11;
+    for (const bm of this.goalBeams) {
+      const mat = bm.material as THREE.MeshBasicMaterial;
+      mat.opacity = beamBase + Math.sin(this.elapsed * 2.4) * 0.035;
     }
 
-    // Perimeter aviation/lab beacon pulse
-    if (this.perimeterBeacons.length > 0) {
-      const isRescue = this.themeId === 'rescue';
-      for (let i = 0; i < this.perimeterBeacons.length; i++) {
-        const phase = Math.sin(this.elapsed * (isRescue ? 5.2 : 2.1) + i * 1.4);
-        this.perimeterBeacons[i].emissiveIntensity = isRescue
-          ? phase > 0.2
-            ? 2.2
-            : 0.3
-          : 0.65 + phase * 0.35;
-      }
+    // Low-altitude downwash dust puffs under the drone during flight/pickup/drop
+    this.dustSpawnCooldown -= dt;
+    const alt = this.drone.body.position.y;
+    const isLowFlight =
+      this.drone.root.visible &&
+      alt < 0.78 &&
+      (this.isPlaying || this.currentThrottle > 0.45);
+    if (isLowFlight && this.dustSpawnCooldown <= 0 && this.particles.length < 48) {
+      this.dustSpawnCooldown = this.activeEvent?.type === 'turbo_move' ? 0.045 : 0.11;
+      const dustHex =
+        this.themeId === 'eco'
+          ? 0xa3b18a
+          : this.themeId === 'logistics'
+          ? 0xb8aa96
+          : 0x9aa6b4;
+      const mat = new THREE.MeshBasicMaterial({
+        color: dustHex,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      });
+      const puff = new THREE.Mesh(this.sparkGeo, mat);
+      const angle = Math.random() * Math.PI * 2;
+      const rad = 0.16 + Math.random() * 0.18;
+      puff.position.set(
+        this.drone.root.position.x + Math.cos(angle) * rad,
+        0.05,
+        this.drone.root.position.z + Math.sin(angle) * rad
+      );
+      this.fxGroup.add(puff);
+      this.particles.push({
+        mesh: puff,
+        vx: Math.cos(angle) * (0.65 + Math.random() * 0.55),
+        vy: 0.22 + Math.random() * 0.25,
+        vz: Math.sin(angle) * (0.65 + Math.random() * 0.55),
+        life: 0,
+        maxLife: 0.34 + Math.random() * 0.2,
+        gravity: 0.8,
+      });
     }
 
     for (const gate of this.gateMap.values()) {
@@ -2850,10 +2620,15 @@ export class DroneScene {
 
     // Smooth dynamic FOV per camera mode (wide cinematic FPV with subtle speed breathing)
     const isMoving =
-      this.isPlaying && (this.activeEvent?.type === 'move' || this.activeEvent?.type === 'wind_push');
+      this.isPlaying &&
+      (this.activeEvent?.type === 'move' ||
+        this.activeEvent?.type === 'turbo_move' ||
+        this.activeEvent?.type === 'wind_push');
     const targetFov =
       this.cameraMode === 'fpv'
-        ? this.activeEvent?.type === 'wind_push'
+        ? this.activeEvent?.type === 'turbo_move'
+          ? 71
+          : this.activeEvent?.type === 'wind_push'
           ? 70
           : isMoving
           ? 66.5
@@ -3050,10 +2825,7 @@ export class DroneScene {
     this.trailNormalMat.dispose();
     this.trailCargoMat.dispose();
     this.trailBoostMat.dispose();
-    this.skyDome?.geometry.dispose();
-    this.skyMat?.dispose();
-    this.motePoints?.geometry.dispose();
-    this.moteMat?.dispose();
+    this.worldEnv.dispose();
     this.envRenderTarget?.dispose();
     this.controls.dispose();
     this.renderer.dispose();

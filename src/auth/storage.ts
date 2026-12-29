@@ -1,4 +1,13 @@
-import { GameModeId, GhostStep, LanguageId, LevelProgress, ModeProgressRecord, UserProfile } from '../types';
+import {
+  FarmProfileState,
+  GameModeId,
+  GhostStep,
+  LanguageId,
+  LevelProgress,
+  ModeProgressRecord,
+  UserProfile,
+} from '../types';
+import { sanitizeFarmState } from '../modes/farmUpgrades';
 
 const STORAGE_USERS_KEY = 'droncode_users_v1';
 const STORAGE_SESSION_KEY = 'droncode_session_v1';
@@ -151,6 +160,7 @@ export interface AuthStorageAdapter {
   ): UserProfile | null;
   saveCodeDraft(username: string, levelId: string, lang: LanguageId, code: string): void;
   setPreferredLanguage(username: string, lang: LanguageId): void;
+  saveFarmState(username: string, farmState: FarmProfileState): UserProfile | null;
   getLocalLeaderboard(levelId: string): LeaderboardEntry[];
   exportUserSaveJson(username: string): string | null;
   importUserSaveJson(username: string, json: string): { ok: true; profile: UserProfile } | { ok: false; error: string };
@@ -432,6 +442,17 @@ export class LocalAuthStorage implements AuthStorageAdapter {
     this.writeUsers(users);
   }
 
+  saveFarmState(username: string, farmState: FarmProfileState): UserProfile | null {
+    const key = username.toLowerCase();
+    const users = this.readUsers();
+    const rec = users[key];
+    if (!rec) return null;
+
+    rec.profile.farmState = sanitizeFarmState(farmState);
+    this.writeUsers(users);
+    return rec.profile;
+  }
+
   getLocalLeaderboard(levelId: string): LeaderboardEntry[] {
     const users = this.readUsers();
     const entries: LeaderboardEntry[] = [];
@@ -487,6 +508,7 @@ export class LocalAuthStorage implements AuthStorageAdapter {
         preferredLanguage: rec.profile.preferredLanguage,
         progress: rec.profile.progress,
         savedCode: rec.profile.savedCode,
+        farmState: rec.profile.farmState ? sanitizeFarmState(rec.profile.farmState) : undefined,
       },
       null,
       2
@@ -508,8 +530,9 @@ export class LocalAuthStorage implements AuthStorageAdapter {
         preferredLanguage?: LanguageId;
         progress?: Record<string, LevelProgress>;
         savedCode?: Record<string, Partial<Record<LanguageId, string>>>;
+        farmState?: Partial<FarmProfileState>;
       };
-      if (!parsed || typeof parsed !== 'object' || (!parsed.progress && !parsed.savedCode)) {
+      if (!parsed || typeof parsed !== 'object' || (!parsed.progress && !parsed.savedCode && !parsed.farmState)) {
         return { ok: false, error: 'Plik zapisu nie zawiera danych postępu DronLab.' };
       }
 
@@ -603,6 +626,25 @@ export class LocalAuthStorage implements AuthStorageAdapter {
             ...langs,
           };
         }
+      }
+
+      if (parsed.farmState && typeof parsed.farmState === 'object') {
+        const curFarm = sanitizeFarmState(rec.profile.farmState);
+        const incFarm = sanitizeFarmState(parsed.farmState);
+        rec.profile.farmState = sanitizeFarmState({
+          credits: Math.max(curFarm.credits, incFarm.credits),
+          totalEarned: Math.max(curFarm.totalEarned, incFarm.totalEarned),
+          contractsCompleted: Math.max(curFarm.contractsCompleted, incFarm.contractsCompleted),
+          harvestTier: Math.max(curFarm.harvestTier, incFarm.harvestTier),
+          courierTier: Math.max(curFarm.courierTier, incFarm.courierTier),
+          upgrades: {
+            battery_pack: Math.max(curFarm.upgrades.battery_pack, incFarm.upgrades.battery_pack),
+            eco_motors: Math.max(curFarm.upgrades.eco_motors, incFarm.upgrades.eco_motors),
+            cargo_bay: Math.max(curFarm.upgrades.cargo_bay, incFarm.upgrades.cargo_bay),
+            yield_boost: Math.max(curFarm.upgrades.yield_boost, incFarm.upgrades.yield_boost),
+          },
+          skills: Array.from(new Set([...curFarm.skills, ...incFarm.skills])),
+        });
       }
 
       if (parsed.preferredLanguage) {

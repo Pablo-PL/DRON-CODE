@@ -19,6 +19,14 @@ import { getDefaultRivalScript, runDuelRace, runDuelRelay } from '../modes/duel'
 import { actionsToCode, RCSession } from '../modes/rcRecorder';
 import { computeEcoScore, getParGhostTrace } from '../modes/ecoScore';
 import { runBuiltInRegressionSuite } from '../modes/regressionRunner';
+import {
+  computeFarmReward,
+  computeUpgradeBonuses,
+  createDefaultFarmState,
+  generateFarmContract,
+  purchaseSkill,
+  purchaseUpgrade,
+} from '../modes/farmUpgrades';
 
 function createMemoryStorage() {
   const data = new Map<string, string>();
@@ -1181,13 +1189,193 @@ while not drone.at_goal():
 
   it('Built-in Regression Suite ("Testy pakietu") passes 100% of all checks', () => {
     const suite = runBuiltInRegressionSuite();
-    expect(suite.total).toBeGreaterThanOrEqual(20);
+    expect(suite.total).toBeGreaterThanOrEqual(21);
     for (const r of suite.results) {
       expect(r.passed, `Built-in test failed: ${r.name} (${r.detail})`).toBe(true);
     }
     expect(suite.passed).toBe(suite.total);
   });
 });
+
+describe('Farm & Contracts Mode, Passive Upgrades, Active Skills & Storage', () => {
+  it('generates valid escalating Agro-Farma and Kurier Express contracts across tiers 1..4', () => {
+    for (const kind of ['harvest', 'courier'] as const) {
+      for (let tier = 1; tier <= 4; tier++) {
+        const lvl = generateFarmContract(kind, tier);
+        expect(lvl.id).toBe(`farm-${kind}-${tier}`);
+        expect(lvl.packages && lvl.packages.length).toBeGreaterThanOrEqual(2);
+        expect(lvl.grid.join('')).toContain('D');
+        expect(lvl.grid.join('')).toContain('G');
+        expect(lvl.grid.join('')).toContain('C');
+      }
+    }
+  });
+
+  it('validates upgrade & skill shop credit math and prevents unaffordable or duplicate purchases', () => {
+    let state = createDefaultFarmState();
+    expect(purchaseUpgrade(state, 'battery_pack').ok).toBe(false);
+    expect(purchaseSkill(state, 'skill_turbo').ok).toBe(false);
+
+    state = { ...state, credits: 500 };
+    const b1 = purchaseUpgrade(state, 'battery_pack');
+    expect(b1.ok).toBe(true);
+    expect(b1.state.upgrades.battery_pack).toBe(1);
+    expect(b1.state.credits).toBe(440);
+
+    const s1 = purchaseSkill(b1.state, 'skill_pulse');
+    expect(s1.ok).toBe(true);
+    expect(s1.state.skills).toContain('skill_pulse');
+    expect(s1.state.credits).toBe(310);
+
+    // Duplicate unlock blocked
+    const dup = purchaseSkill(s1.state, 'skill_pulse');
+    expect(dup.ok).toBe(false);
+    expect(dup.state.credits).toBe(310);
+  });
+
+  it('solves Tier 1 Agro-Farma using harvest()/water() aliases, multi-cargo bay, and all 4 active skills (turbo, pulse, magnet, solar)', () => {
+    const contract = generateFarmContract('harvest', 1);
+    const upgradedState = {
+      ...createDefaultFarmState(),
+      credits: 0,
+      upgrades: { battery_pack: 2, eco_motors: 2, cargo_bay: 2, yield_boost: 2 },
+      skills: ['skill_turbo', 'skill_pulse', 'skill_magnet', 'skill_solar'] as const,
+    };
+    const bonuses = computeUpgradeBonuses({
+      ...upgradedState,
+      skills: [...upgradedState.skills],
+    });
+    expect(bonuses.batteryBonus).toBe(8);
+    expect(bonuses.cargoCapacity).toBe(3);
+    expect(bonuses.yieldMultiplier).toBe(1.5);
+
+    const pyCode = `
+drone.move()
+drone.pulse_scan()
+drone.move()
+drone.harvest()
+drone.move()
+drone.pulse_scan()
+drone.magnet_pull()
+if drone.cargo_count() == 2:
+    drone.turn_right()
+    drone.turn_right()
+    drone.turbo_move()
+    drone.move()
+    drone.turn_left()
+    drone.move()
+    drone.solar_charge()
+    drone.turbo_move()
+    drone.drop()
+    drone.drop()
+    drone.turn_left()
+    drone.turbo_move()
+    drone.turbo_move()
+    drone.move()
+`;
+    const res = executeProgram('python', pyCode, contract, { upgrades: bonuses });
+    expect(res.success).toBe(true);
+    expect(res.finalSnapshot.maxBattery).toBe((contract.maxBattery ?? 0) + 8);
+    expect(res.events.some((e) => e.type === 'pulse_scan')).toBe(true);
+    expect(res.events.some((e) => e.type === 'magnet_pull')).toBe(true);
+    expect(res.events.some((e) => e.type === 'turbo_move')).toBe(true);
+    expect(res.events.some((e) => e.type === 'solar_charge')).toBe(true);
+
+    const reward = computeFarmReward(
+      'harvest',
+      1,
+      2,
+      2,
+      res.stepsUsed,
+      contract.stars.maxSteps,
+      { ...upgradedState, skills: [...upgradedState.skills] }
+    );
+    expect(reward.multiplier).toBe(1.5);
+    expect(reward.totalCredits).toBeGreaterThan(200);
+  });
+
+  it('solves Tier 1 Kurier Express in JavaScript using camelCase active skills and logs gracefully when a skill is locked', () => {
+    const courier = generateFarmContract('courier', 1);
+
+    // Locked skill does not crash VM — emits informative log
+    const lockedRes = executeProgram('javascript', 'drone.turboMove();', courier);
+    expect(lockedRes.success).toBe(false);
+    expect(
+      lockedRes.events.some((e) => e.type === 'log' && (e.message ?? '').toLowerCase().includes('sklep'))
+    ).toBe(true);
+
+    // Upgraded courier run carrying both parcels at once
+    const bonuses = computeUpgradeBonuses({
+      ...createDefaultFarmState(),
+      upgrades: { battery_pack: 1, eco_motors: 1, cargo_bay: 1, yield_boost: 0 },
+      skills: ['skill_turbo'],
+    });
+    const jsCode = `
+drone.turboMove();
+drone.move();
+drone.pickup();
+drone.turboMove();
+drone.pickup();
+drone.turnRight();
+drone.turnRight();
+drone.turboMove();
+drone.turboMove();
+drone.move();
+drone.turnLeft();
+drone.turboMove();
+drone.move();
+drone.turnLeft();
+drone.move();
+drone.drop();
+drone.drop();
+drone.turboMove();
+drone.turboMove();
+`;
+    const res = executeProgram('javascript', jsCode, courier, { upgrades: bonuses });
+    expect(res.success).toBe(true);
+    expect(res.finalSnapshot.packages.every((p) => p.delivered)).toBe(true);
+  });
+
+  it('persists and merges farmState credits, tiers, upgrades, and unlocked skills across save JSON export/import', () => {
+    const auth = new LocalAuthStorage(createMemoryStorage());
+    auth.register('farmer_a', 'pass1234');
+    auth.saveFarmState('farmer_a', {
+      credits: 340,
+      totalEarned: 720,
+      contractsCompleted: 4,
+      harvestTier: 3,
+      courierTier: 2,
+      upgrades: { battery_pack: 2, eco_motors: 1, cargo_bay: 1, yield_boost: 0 },
+      skills: ['skill_turbo', 'skill_pulse'],
+    });
+    const json = auth.exportUserSaveJson('farmer_a')!;
+    expect(json).toContain('farmState');
+
+    auth.register('farmer_b', 'pass1234');
+    auth.saveFarmState('farmer_b', {
+      credits: 120,
+      totalEarned: 200,
+      contractsCompleted: 1,
+      harvestTier: 1,
+      courierTier: 4,
+      upgrades: { battery_pack: 1, eco_motors: 2, cargo_bay: 0, yield_boost: 1 },
+      skills: ['skill_solar'],
+    });
+    const merged = auth.importUserSaveJson('farmer_b', json);
+    expect(merged.ok).toBe(true);
+    if (merged.ok) {
+      expect(merged.profile.farmState?.credits).toBe(340);
+      expect(merged.profile.farmState?.harvestTier).toBe(3);
+      expect(merged.profile.farmState?.courierTier).toBe(4);
+      expect(merged.profile.farmState?.upgrades.battery_pack).toBe(2);
+      expect(merged.profile.farmState?.upgrades.eco_motors).toBe(2);
+      expect(merged.profile.farmState?.skills).toEqual(
+        expect.arrayContaining(['skill_turbo', 'skill_pulse', 'skill_solar'])
+      );
+    }
+  });
+});
+
 
 
 

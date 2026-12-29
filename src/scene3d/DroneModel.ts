@@ -283,18 +283,30 @@ export function createDroneRig(): DroneRig {
   cargoMount.position.set(0, -0.27, 0);
   body.add(cargoMount);
 
-  // 6. Feathered Ground Contact Shadow Disc
+  // 6. Feathered Ground Contact Shadow Disc & Reactive Downwash Airflow Ring
   const shadowGeo = new THREE.PlaneGeometry(0.98, 0.98);
   shadowGeo.rotateX(-Math.PI / 2);
   const shadowMat = new THREE.MeshBasicMaterial({
     map: sharedTex.softShadow,
     transparent: true,
-    opacity: 0.58,
+    opacity: 0.6,
     depthWrite: false,
   });
   const shadowDisc = new THREE.Mesh(shadowGeo, shadowMat);
   shadowDisc.position.y = 0.015;
   root.add(shadowDisc);
+
+  const downwashGeo = new THREE.RingGeometry(0.28, 0.44, 24);
+  downwashGeo.rotateX(-Math.PI / 2);
+  const downwashMat = new THREE.MeshBasicMaterial({
+    color: 0xcbd5e1,
+    transparent: true,
+    opacity: 0.14,
+    depthWrite: false,
+  });
+  const downwashRing = new THREE.Mesh(downwashGeo, downwashMat);
+  downwashRing.position.y = 0.022;
+  root.add(downwashRing);
 
   body.position.y = 0.68;
 
@@ -355,7 +367,14 @@ export function createDroneRig(): DroneRig {
     const alt = Math.max(0.2, body.position.y);
     const s = Math.max(0.62, 1.15 - alt * 0.32);
     shadowDisc.scale.set(s, s, s);
-    shadowMat.opacity = Math.max(0.22, 0.62 - alt * 0.22);
+    shadowMat.opacity = Math.max(0.22, 0.65 - alt * 0.22);
+
+    // Ground-effect downwash shimmer ring intensifies near the floor & at high thrust
+    const groundProximity = Math.max(0, 1.05 - alt * 0.88);
+    const dwPulse = (time * (1.8 + throttle * 1.4)) % 1;
+    const dwScale = 0.65 + dwPulse * 0.85;
+    downwashRing.scale.set(dwScale, 1, dwScale);
+    downwashMat.opacity = groundProximity * (1 - dwPulse) * (0.18 + throttle * 0.26);
   };
 
   return {

@@ -2802,12 +2802,12 @@ textarea:focus-visible {
   align-items: center;
   gap: 4px;
   height: 26px;
-  padding: 0 8px;
+  padding: 0 6.5px;
   border-radius: var(--radius);
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
@@ -2846,9 +2846,13 @@ textarea:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  max-height: 240px;
+  max-height: 245px;
   overflow-y: auto;
   flex-shrink: 0;
+}
+
+.mode-panel.is-farm-shop {
+  max-height: 320px;
 }
 
 .mode-panel.hidden {
@@ -3645,8 +3649,133 @@ textarea:focus-visible {
 .mp-eco-cell,
 .mp-ag-row,
 .mp-duel-score,
-.mp-hint {
+.mp-hint,
+.mp-shop-card {
   box-shadow: var(--well-inset);
+}
+
+/* Time-of-Day Lighting Segmented Switcher */
+.tod-mode-group {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--surface-well);
+}
+
+.tod-mode-btn {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  border-right: 1px solid var(--border);
+}
+
+.tod-mode-btn:last-child {
+  border-right: none;
+}
+
+.tod-mode-btn:hover {
+  background: var(--surface-recess);
+  color: var(--ink);
+}
+
+.tod-mode-btn.is-active {
+  background: var(--brand);
+  color: #ffffff;
+  font-weight: 700;
+}
+
+/* Farm & Contracts Upgrades / Skills Shop */
+.mp-shop-section-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-top: 2px;
+}
+
+.mp-shop-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.mp-shop-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--surface-well);
+}
+
+.mp-shop-card.is-unlocked {
+  border-color: var(--ok);
+  background: var(--ok-tint);
+}
+
+.mp-shop-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mp-shop-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.mp-shop-desc {
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.mp-shop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 2px;
+}
+
+.mp-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.mp-pip {
+  width: 9px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--surface-recess);
+  border: 1px solid var(--border-strong);
+}
+
+.mp-pip.is-filled {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+
+.mp-skill-cmd {
+  font-family: var(--font-code);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+@media (max-width: 960px) {
+  .mp-shop-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

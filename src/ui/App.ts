@@ -2,16 +2,22 @@ import {
   AutograderCaseResult,
   AutograderReport,
   CameraMode,
+  DroneSkillId,
+  DroneUpgradeId,
   DuelKind,
   DuelReport,
   EcoScoreBreakdown,
   ExecutionOptions,
+  FarmContractKind,
+  FarmContractReward,
+  FarmProfileState,
   GameModeId,
   LanguageId,
   LevelDef,
   RunResult,
   SensorFaultRule,
   SimEvent,
+  TimeOfDay,
   UiMode,
   UserProfile,
   WorldSnapshot,
@@ -24,6 +30,7 @@ import { executeHardcore, executeProgram, getApiSnippets, LANGUAGES, parseProgra
 import { getStarterBlocksJson } from '../lang/blocks';
 import { ParseError } from '../lang/ast';
 import { DroneScene } from '../scene3d/DroneScene';
+import { TIME_OF_DAY_OPTIONS } from '../scene3d/environment';
 import { getWorldTheme, WORLD_THEMES } from '../scene3d/themes';
 import { CodeEditor } from './CodeEditor';
 import { BlockEditor } from './BlockEditor';
@@ -38,6 +45,15 @@ import { runAutograder } from '../modes/autograder';
 import { getDefaultRivalScript, runDuelRace, runDuelRelay } from '../modes/duel';
 import { actionsToCode, RCAction, RCSession } from '../modes/rcRecorder';
 import { computeEcoScore, getParGhostTrace } from '../modes/ecoScore';
+import {
+  computeFarmReward,
+  computeUpgradeBonuses,
+  createDefaultFarmState,
+  generateFarmContract,
+  purchaseSkill,
+  purchaseUpgrade,
+  sanitizeFarmState,
+} from '../modes/farmUpgrades';
 import { runBuiltInRegressionSuite } from '../modes/regressionRunner';
 
 type InfoTab = 'brief' | 'api' | 'hint';
@@ -46,6 +62,7 @@ type DebugTab = 'console' | 'vars';
 const WORLD_THEME_PREF_KEY = 'dronlab_world_theme_v1';
 const UI_MODE_PREF_KEY = 'dronlab_ui_mode_v1';
 const CLASSROOM_PREF_KEY = 'dronlab_classroom_v1';
+const TIME_OF_DAY_PREF_KEY = 'dronlab_tod_v1';
 
 // Clean minimal 14px functional hardware SVG icons
 const ICON_PLAY = `<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4 2.8v10.4L13.2 8 4 2.8z"/></svg>`;
@@ -82,6 +99,16 @@ function readSavedClassroom(): boolean {
   }
 }
 
+function readSavedTimeOfDay(): TimeOfDay {
+  try {
+    const v = window.localStorage?.getItem(TIME_OF_DAY_PREF_KEY);
+    if (v === 'day' || v === 'golden' || v === 'night') return v;
+  } catch {
+    // ignore
+  }
+  return 'day';
+}
+
 export class DronGameApp {
   private root: HTMLElement;
   private user: UserProfile | null = null;
@@ -90,6 +117,7 @@ export class DronGameApp {
   private activeMode: GameModeId = 'campaign';
   private worldTheme: WorldThemeId = readSavedTheme();
   private uiMode: UiMode = readSavedUiMode();
+  private timeOfDay: TimeOfDay = readSavedTimeOfDay();
   private classroomMode = readSavedClassroom();
   private hardcoreMode = false;
   private ghostEnabled = false;
@@ -110,6 +138,14 @@ export class DronGameApp {
   private rcPrefixEvents: SimEvent[] = [];
   private rcLastStatus = '';
   private lastEcoScore: EcoScoreBreakdown | null = null;
+  // Farm & Contracts + Upgrades Shop state
+  private farmKind: FarmContractKind = 'harvest';
+  private farmSubTab: 'contract' | 'shop' = 'contract';
+  private farmReward: FarmContractReward | null = null;
+  private farmRewardCredited = false;
+  private farmStatusMsg = '';
+  private savedCampaignLevel: LevelDef | null = null;
+  private guestFarmState: FarmProfileState = createDefaultFarmState();
 
   private scene!: DroneScene;
   private editor!: CodeEditor;
@@ -208,6 +244,7 @@ export class DronGameApp {
     this.syncClassroomUI();
     this.syncHardcoreUI();
     this.syncCameraUI();
+    this.syncTimeOfDayUI();
 
     // Expose regression suite runner on window for DevTools console verification
     if (typeof window !== 'undefined') {
@@ -404,6 +441,12 @@ export class DronGameApp {
                 <button class="cam-mode-btn" data-cam-mode="follow" type="button" title="Kamera podążająca za dronem">Follow</button>
                 <button class="cam-mode-btn" data-cam-mode="fpv" type="button" title="Widok z kamery przedniej drona (FPV)">FPV</button>
               </div>
+              <div class="tod-mode-group" role="group" aria-label="Pora dnia w scenie 3D">
+                ${TIME_OF_DAY_OPTIONS.map(
+                  (t) =>
+                    `<button class="tod-mode-btn${t.id === this.timeOfDay ? ' is-active' : ''}" data-tod="${t.id}" type="button" title="Oświetlenie sceny: ${t.label}">${t.shortLabel}</button>`
+                ).join('')}
+              </div>
               <button id="btn-ghost-toggle" class="toggle-chip" type="button" title="Pokaż Ducha najlepszego przejazdu w 3D">Duch</button>
               <label class="theme-picker-wrap" for="select-world-theme">
                 <span class="theme-picker-label">Temat</span>
@@ -572,6 +615,7 @@ export class DronGameApp {
       },
     });
     this.scene.setAppearance(this.worldTheme, this.uiMode);
+    this.scene.setTimeOfDay(this.timeOfDay);
 
     const timelineHost = this.root.querySelector<HTMLElement>('#timeline-host')!;
     this.timeline = new TimelineBar(timelineHost, {
@@ -624,6 +668,27 @@ export class DronGameApp {
       onRcUndo: () => this.handleRcUndo(),
       onRcReset: () => this.handleRcReset(),
       onRcGenerateCode: () => this.handleRcGenerateCode(),
+      onFarmKindChange: (kind) => {
+        this.farmKind = kind;
+        this.farmReward = null;
+        this.farmStatusMsg = '';
+        this.loadActiveFarmContract();
+        soundEngine.playUiClick();
+      },
+      onFarmSubTabChange: (tab) => {
+        this.farmSubTab = tab;
+        this.farmStatusMsg = '';
+        this.renderModePanel();
+        soundEngine.playUiClick();
+      },
+      onFarmNextContract: () => {
+        this.farmReward = null;
+        this.farmStatusMsg = '';
+        this.loadActiveFarmContract();
+        soundEngine.playUiClick();
+      },
+      onFarmBuyUpgrade: (id) => this.handleFarmBuyUpgrade(id),
+      onFarmBuySkill: (id) => this.handleFarmBuySkill(id),
     });
 
     const editorHost = this.root.querySelector<HTMLElement>('#editor-host')!;
@@ -727,6 +792,22 @@ export class DronGameApp {
         this.cameraMode = mode;
         this.scene.setCameraMode(mode);
         this.syncCameraUI();
+        soundEngine.playUiClick();
+      });
+    });
+
+    // 3 Time-of-Day Lighting Presets (Day / Golden Hour / Night)
+    this.root.querySelectorAll<HTMLButtonElement>('[data-tod]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tod = btn.dataset.tod as TimeOfDay;
+        this.timeOfDay = tod;
+        try {
+          window.localStorage?.setItem(TIME_OF_DAY_PREF_KEY, tod);
+        } catch {
+          // ignore
+        }
+        this.scene.setTimeOfDay(tod);
+        this.syncTimeOfDayUI();
         soundEngine.playUiClick();
       });
     });
@@ -987,6 +1068,29 @@ export class DronGameApp {
       btn.classList.toggle('is-active', isAct);
       btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
     });
+  }
+
+  private syncTimeOfDayUI(): void {
+    this.root.querySelectorAll<HTMLButtonElement>('[data-tod]').forEach((btn) => {
+      const isAct = btn.dataset.tod === this.timeOfDay;
+      btn.classList.toggle('is-active', isAct);
+      btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    });
+  }
+
+  private getFarmState(): FarmProfileState {
+    return sanitizeFarmState(this.user?.farmState ?? this.guestFarmState);
+  }
+
+  private setFarmState(next: FarmProfileState): void {
+    const clean = sanitizeFarmState(next);
+    this.guestFarmState = clean;
+    if (this.user) {
+      const updated = authStorage.saveFarmState(this.user.username, clean);
+      if (updated) {
+        this.user = updated;
+      }
+    }
   }
 
   private getEffectiveGhostTrace(): { trace: import('../types').GhostStep[]; label: string } {
@@ -1289,15 +1393,16 @@ export class DronGameApp {
     this.scheduleSyntaxCheck();
   }
 
-  // --- Game Mode Orchestration (7 Modes) ---
+  // --- Game Mode Orchestration (8 Modes) ---
 
   private syncModeBarUI(): void {
     const modeRecs = this.user?.progress[this.currentLevel.id]?.modeRecords;
     const campDone = Boolean(this.user?.progress[this.currentLevel.id]?.completed);
+    const farmDone = this.getFarmState().contractsCompleted > 0;
     for (const [id, btn] of this.modeBtns) {
       btn.classList.toggle('is-active', id === this.activeMode);
       btn.setAttribute('aria-pressed', id === this.activeMode ? 'true' : 'false');
-      const done = id === 'campaign' ? campDone : Boolean(modeRecs?.[id]?.completed);
+      const done = id === 'campaign' ? campDone : id === 'farm' ? farmDone : Boolean(modeRecs?.[id]?.completed);
       btn.classList.toggle('is-done', done);
     }
     this.hardcoreBtnEl.style.display = this.activeMode === 'campaign' ? '' : 'none';
@@ -1332,6 +1437,11 @@ export class DronGameApp {
       rcLastStatus: this.rcLastStatus,
       ecoScore: this.lastEcoScore,
       ecoGhostLabel,
+      farmKind: this.farmKind,
+      farmSubTab: this.farmSubTab,
+      farmState: this.getFarmState(),
+      farmReward: this.farmReward,
+      farmStatusMsg: this.farmStatusMsg,
     });
   }
 
@@ -1342,14 +1452,31 @@ export class DronGameApp {
     this.lastFaultStats = undefined;
     this.lastDuelReport = null;
     this.lastEcoScore = null;
+    this.farmReward = null;
+    this.farmStatusMsg = '';
     this.hideOutcome();
+
+    // Restore previous campaign level when leaving Farm & Contracts mode
+    if (prevMode === 'farm' && mode !== 'farm' && this.savedCampaignLevel) {
+      const restored = this.savedCampaignLevel;
+      this.savedCampaignLevel = null;
+      this.currentLevel = restored;
+      this.applyLevelMetadataToUI(restored);
+      this.syncLanguageUI();
+      this.loadEditorCodeForCurrentLevel();
+    }
 
     // Restore saved Campaign code when leaving Bug Hunt
     if (prevMode === 'bughunt' && mode !== 'bughunt') {
       this.loadEditorCodeForCurrentLevel();
     }
 
-    if (mode === 'bughunt') {
+    if (mode === 'farm') {
+      if (!this.currentLevel.id.startsWith('farm-')) {
+        this.savedCampaignLevel = this.currentLevel;
+      }
+      this.loadActiveFarmContract(true);
+    } else if (mode === 'bughunt') {
       this.loadBugHuntStarterIntoEditor();
     } else if (mode === 'fault') {
       this.activeFaults = getFaultRulesForLevel(this.currentLevel, this.faultPreset);
@@ -1383,7 +1510,7 @@ export class DronGameApp {
       this.syncGhostTrace();
     }
 
-    if (mode !== 'duel' && mode !== 'rc') {
+    if (mode !== 'duel' && mode !== 'rc' && mode !== 'farm') {
       const snap = new DroneSimulator(this.currentLevel).getSnapshot();
       this.initialRunSnap = snap;
       this.scene.loadLevel(this.currentLevel, snap);
@@ -1406,6 +1533,91 @@ export class DronGameApp {
         this.appendConsole('info', `Aktywny tryb: ${meta.label} — ${meta.objective}`);
       }
     }
+  }
+
+  private applyLevelMetadataToUI(level: LevelDef): void {
+    this.root.querySelector('#topbar-level-num')!.textContent = level.number;
+    this.root.querySelector('#topbar-level-name')!.textContent = level.title;
+    this.briefChapterEl.textContent = level.id.startsWith('farm-')
+      ? `Farma & Kontrakty: ${level.chapterTitle}`
+      : level.isCustom
+      ? 'Sandbox / Własna misja'
+      : `Rozdział ${level.chapter}: ${level.chapterTitle}`;
+    this.briefDescEl.textContent = level.briefing;
+    this.hintTextEl.textContent = level.hint;
+  }
+
+  private loadActiveFarmContract(silent = false): void {
+    const farm = this.getFarmState();
+    const tier = this.farmKind === 'harvest' ? farm.harvestTier : farm.courierTier;
+    const contract = generateFarmContract(this.farmKind, tier);
+    const bonuses = computeUpgradeBonuses(farm);
+
+    this.currentLevel = contract;
+    this.lastRunResult = null;
+    this.currentVariables = {};
+    this.isPlaying = false;
+    this.isPaused = false;
+    soundEngine.stopRotor();
+    this.hideOutcome();
+
+    this.applyLevelMetadataToUI(contract);
+    this.syncLanguageUI();
+    this.loadEditorCodeForCurrentLevel();
+
+    const snap = new DroneSimulator(contract, { upgrades: bonuses }).getSnapshot();
+    this.initialRunSnap = snap;
+    this.scene.loadLevel(contract, snap);
+    this.syncGhostTrace();
+    this.timeline.setEvents([], -1);
+    this.timeline.setPlaying(false);
+    this.updateHud(snap);
+    this.updatePlaybackButtons();
+    this.syncModeBarUI();
+    this.renderModePanel();
+
+    if (!silent) {
+      this.appendConsole(
+        'info',
+        `Załadowano kontrakt ${contract.title} (Bateria: ${snap.maxBattery ?? '∞'}, Udźwig: ${bonuses.cargoCapacity} szt.).`
+      );
+    }
+  }
+
+  private handleFarmBuyUpgrade(id: DroneUpgradeId): void {
+    const res = purchaseUpgrade(this.getFarmState(), id);
+    this.farmStatusMsg = res.message;
+    if (res.ok) {
+      this.setFarmState(res.state);
+      soundEngine.playBlockSnap();
+      this.appendConsole('success', res.message);
+      if (this.activeMode === 'farm' && !this.isPlaying) {
+        const snap = new DroneSimulator(this.currentLevel, {
+          upgrades: computeUpgradeBonuses(res.state),
+        }).getSnapshot();
+        this.initialRunSnap = snap;
+        this.scene.applySnapshotImmediate(snap);
+        this.updateHud(snap);
+      }
+    } else {
+      soundEngine.playUiClick();
+      this.appendConsole('info', res.message);
+    }
+    this.renderModePanel();
+  }
+
+  private handleFarmBuySkill(id: DroneSkillId): void {
+    const res = purchaseSkill(this.getFarmState(), id);
+    this.farmStatusMsg = res.message;
+    if (res.ok) {
+      this.setFarmState(res.state);
+      soundEngine.playBlockSnap();
+      this.appendConsole('success', res.message);
+    } else {
+      soundEngine.playUiClick();
+      this.appendConsole('info', res.message);
+    }
+    this.renderModePanel();
   }
 
   private loadBugHuntStarterIntoEditor(): void {
@@ -1596,6 +1808,9 @@ export class DronGameApp {
 
   loadLevel(level: LevelDef): void {
     this.currentLevel = level;
+    if (!level.id.startsWith('farm-')) {
+      this.savedCampaignLevel = null;
+    }
     this.lastRunResult = null;
     this.initialRunSnap = null;
     this.currentVariables = {};
@@ -1605,6 +1820,8 @@ export class DronGameApp {
     this.lastFaultStats = undefined;
     this.lastDuelReport = null;
     this.lastEcoScore = null;
+    this.farmReward = null;
+    this.farmStatusMsg = '';
     this.rcSession = null;
     this.rcPrefixEvents = [];
     this.rcLastStatus = '';
@@ -1614,13 +1831,7 @@ export class DronGameApp {
     this.hideOutcome();
     this.selectInfoTab('brief');
 
-    this.root.querySelector('#topbar-level-num')!.textContent = level.number;
-    this.root.querySelector('#topbar-level-name')!.textContent = level.title;
-    this.briefChapterEl.textContent = level.isCustom
-      ? 'Sandbox / Własna misja'
-      : `Rozdział ${level.chapter}: ${level.chapterTitle}`;
-    this.briefDescEl.textContent = level.briefing;
-    this.hintTextEl.textContent = level.hint;
+    this.applyLevelMetadataToUI(level);
 
     this.syncLanguageUI();
     this.loadEditorCodeForCurrentLevel();
@@ -1630,8 +1841,9 @@ export class DronGameApp {
     this.initialRunSnap = snap;
     this.scene.loadLevel(level, snap);
 
-    // Apply embedded modeRules defaultMode if loading a shared custom challenge
-    const targetMode: GameModeId = level.modeRules?.defaultMode ?? this.activeMode;
+    // Apply embedded modeRules defaultMode if loading a shared custom challenge; exit farm mode if choosing campaign map
+    const fallbackMode: GameModeId = this.activeMode === 'farm' && !level.id.startsWith('farm-') ? 'campaign' : this.activeMode;
+    const targetMode: GameModeId = level.modeRules?.defaultMode ?? fallbackMode;
     this.activeFaults = getFaultRulesForLevel(level, this.faultPreset);
     this.duelKind = level.modeRules?.duelKind ?? this.duelKind;
     this.rivalScript = getDefaultRivalScript(level, this.duelKind);
@@ -1751,8 +1963,21 @@ export class DronGameApp {
     };
 
     const modeRecs = this.user?.progress[this.currentLevel.id]?.modeRecords ?? {};
+    const farmState = this.getFarmState();
     const modeCardsHtml = GAME_MODES.filter((m) => m.id !== 'campaign')
       .map((m) => {
+        if (m.id === 'farm') {
+          const done = farmState.contractsCompleted > 0;
+          const status = done
+            ? `${farmState.contractsCompleted} zleceń (${farmState.credits} pkt)`
+            : 'Brak zleceń';
+          return `
+            <div class="mode-rec-card${done ? ' is-done' : ''}">
+              <span class="mode-rec-name">${m.shortLabel}</span>
+              <strong>${this.escapeHtml(status)}</strong>
+            </div>
+          `;
+        }
         const rec = modeRecs[m.id];
         const status = rec?.completed
           ? rec.passedSummary ?? (rec.bestScore ? `${rec.bestScore} pkt` : 'Zaliczony')
@@ -1892,6 +2117,7 @@ export class DronGameApp {
     this.setActiveEditorErrorLine(null);
     this.consoleBodyEl.innerHTML = '';
     this.currentVariables = {};
+    this.farmRewardCredited = false;
 
     const source = this.getActiveEditorValue();
     if (this.user && this.activeMode !== 'bughunt') {
@@ -1902,7 +2128,35 @@ export class DronGameApp {
     let result: RunResult;
     let sceneLevel: LevelDef = this.currentLevel;
 
-    if (this.activeMode === 'fault') {
+    if (this.activeMode === 'farm') {
+      const farm = this.getFarmState();
+      const bonuses = computeUpgradeBonuses(farm);
+      const base = executeProgram(this.currentLang, source, this.currentLevel, {
+        ...opts,
+        upgrades: bonuses,
+      });
+      if (base.success) {
+        const delivered = base.finalSnapshot.packages.filter((p) => p.delivered).length;
+        const scanned = base.finalSnapshot.scannedZones.length;
+        const tier = this.farmKind === 'harvest' ? farm.harvestTier : farm.courierTier;
+        const reward = computeFarmReward(
+          this.farmKind,
+          tier,
+          delivered,
+          scanned,
+          base.stepsUsed,
+          this.currentLevel.stars.maxSteps,
+          farm
+        );
+        result = {
+          ...base,
+          farmReward: reward,
+          outcomeReason: `Kontrakt ukończony! Zarobiono +${reward.totalCredits} pkt (nowe saldo: ${reward.newBalance} pkt).`,
+        };
+      } else {
+        result = base;
+      }
+    } else if (this.activeMode === 'fault') {
       this.activeFaults = getFaultRulesForLevel(this.currentLevel, this.faultPreset);
       result = executeProgram(this.currentLang, source, this.currentLevel, {
         ...opts,
@@ -1981,7 +2235,10 @@ export class DronGameApp {
       return;
     }
 
-    const initialSnap = new DroneSimulator(sceneLevel).getSnapshot();
+    const initialSnap = new DroneSimulator(
+      sceneLevel,
+      this.activeMode === 'farm' ? { upgrades: computeUpgradeBonuses(this.getFarmState()) } : undefined
+    ).getSnapshot();
     if (this.activeMode === 'duel') {
       initialSnap.rival = {
         x: sceneLevel.start.x,
@@ -2112,7 +2369,10 @@ export class DronGameApp {
       return;
     }
 
-    const snap = new DroneSimulator(this.currentLevel).getSnapshot();
+    const snap = new DroneSimulator(
+      this.currentLevel,
+      this.activeMode === 'farm' ? { upgrades: computeUpgradeBonuses(this.getFarmState()) } : undefined
+    ).getSnapshot();
     if (this.activeMode === 'duel') {
       snap.rival = {
         x: this.currentLevel.start.x,
@@ -2149,7 +2409,7 @@ export class DronGameApp {
 
     // Subtle telemetry audio alerts for low battery or imminent laser
     if (
-      ev.type === 'move' &&
+      (ev.type === 'move' || ev.type === 'turbo_move') &&
       ev.snapshot.maxBattery !== null &&
       ev.snapshot.battery > 0 &&
       ev.snapshot.battery <= 2
@@ -2161,7 +2421,14 @@ export class DronGameApp {
 
     if (ev.type === 'log' && ev.message) {
       this.appendConsole('info', `${actorTag}${ev.message}`, ev.turn, idx);
-    } else if (ev.type === 'scan' && ev.message) {
+    } else if (
+      (ev.type === 'scan' ||
+        ev.type === 'pulse_scan' ||
+        ev.type === 'turbo_move' ||
+        ev.type === 'magnet_pull' ||
+        ev.type === 'solar_charge') &&
+      ev.message
+    ) {
       this.appendConsole('info', `${actorTag}${ev.message}`, ev.turn, idx);
     } else if (ev.type === 'sensor_fault' && ev.message) {
       this.appendConsole(ev.sensorFault?.mitigated ? 'info' : 'error', ev.message, ev.turn, idx);
@@ -2217,7 +2484,28 @@ export class DronGameApp {
       }
     }
 
-    if (this.user) {
+    // Credit Farm & Contracts rewards once per completed run (persisted for logged-in user and guest)
+    if (this.activeMode === 'farm' && res.success && res.farmReward && !this.farmRewardCredited) {
+      this.farmRewardCredited = true;
+      const curFarm = this.getFarmState();
+      const nextFarm: FarmProfileState = {
+        ...curFarm,
+        credits: curFarm.credits + res.farmReward.totalCredits,
+        totalEarned: curFarm.totalEarned + res.farmReward.totalCredits,
+        contractsCompleted: curFarm.contractsCompleted + 1,
+        harvestTier:
+          this.farmKind === 'harvest' ? Math.min(20, curFarm.harvestTier + 1) : curFarm.harvestTier,
+        courierTier:
+          this.farmKind === 'courier' ? Math.min(20, curFarm.courierTier + 1) : curFarm.courierTier,
+      };
+      this.setFarmState(nextFarm);
+      this.farmReward = { ...res.farmReward, newBalance: nextFarm.credits };
+      this.appendConsole(
+        'success',
+        `Wypłata kontraktu: +${res.farmReward.totalCredits} pkt (saldo: ${nextFarm.credits} pkt). Odwiedź Sklep ulepszeń lub uruchom kolejny poziom!`
+      );
+      this.syncModeBarUI();
+    } else if (this.user) {
       if (this.activeMode === 'campaign' && res.success) {
         const updated = authStorage.saveProgress(
           this.user.username,
@@ -2236,7 +2524,7 @@ export class DronGameApp {
           this.updateUserHeader();
           this.syncGhostTrace();
         }
-      } else if (this.activeMode !== 'campaign' && res.success) {
+      } else if (this.activeMode !== 'campaign' && this.activeMode !== 'farm' && res.success) {
         let passedSummary = `${res.stepsUsed} kr.`;
         let bestScore: number | undefined;
         if (this.activeMode === 'autograder' && res.autograderReport) {
@@ -2297,9 +2585,16 @@ export class DronGameApp {
     if (snap.packages.length > 0) {
       this.hudCargoItemEl.style.display = 'inline-flex';
       const delivered = snap.packages.filter((p) => p.delivered).length;
-      const carry = snap.carryingId ? `#${snap.carryingId} (` : '';
-      const suffix = snap.carryingId ? ')' : '';
-      this.hudCargoTextEl.textContent = `${carry}${delivered}/${snap.packages.length}${suffix}`;
+      const cap = snap.cargoCapacity ?? 1;
+      const carriedCount = snap.carryingIds?.length ?? (snap.carryingId ? 1 : 0);
+      if (cap > 1) {
+        const carryTag = carriedCount > 0 ? `[${carriedCount}/${cap}] ` : '';
+        this.hudCargoTextEl.textContent = `${carryTag}${delivered}/${snap.packages.length}`;
+      } else {
+        const carry = snap.carryingId ? `#${snap.carryingId} (` : '';
+        const suffix = snap.carryingId ? ')' : '';
+        this.hudCargoTextEl.textContent = `${carry}${delivered}/${snap.packages.length}${suffix}`;
+      }
     } else {
       this.hudCargoItemEl.style.display = 'none';
     }
@@ -2424,7 +2719,9 @@ export class DronGameApp {
           .join('')}</div>`
       : '';
 
-    const modeBadgeHtml = result.autograderReport
+    const modeBadgeHtml = result.farmReward
+      ? `<span class="hc-var-chip is-ok">+${result.farmReward.totalCredits} pkt</span>`
+      : result.autograderReport
       ? `<span class="hc-var-chip ${result.success ? 'is-ok' : 'is-fail'}">Egzamin ${result.autograderReport.passed}/${result.autograderReport.total} (${result.autograderReport.grade})</span>`
       : result.ecoScore
       ? `<span class="hc-var-chip ${result.ecoScore.beatTarget ? 'is-ok' : 'is-fail'}">Eco ${result.ecoScore.total} pkt (${result.ecoScore.grade})</span>`
@@ -2446,11 +2743,19 @@ export class DronGameApp {
       ? `<button id="btn-expand-vm-limit" class="btn-outline" type="button">Zwiększ limit VM (2x) i ponów</button>`
       : '';
 
+    const farmActionBtns =
+      this.activeMode === 'farm' && result.success
+        ? `
+          <button id="btn-outcome-shop" class="btn-outline" type="button">Sklep ulepszeń</button>
+          <button id="btn-outcome-farm-next" class="btn-primary" type="button">Następny kontrakt</button>
+        `
+        : '';
+
     this.outcomeDockEl.innerHTML = `
       <div class="outcome-info">
         <div class="outcome-row">
           <strong class="outcome-title ${result.success ? 'is-win' : 'is-fail'}">
-            ${result.success ? 'Misja ukończona' : 'Przerwano lot'}
+            ${result.success ? (this.activeMode === 'farm' ? 'Kontrakt ukończony' : 'Misja ukończona') : 'Przerwano lot'}
           </strong>
           ${this.activeMode === 'campaign' ? `<span class="outcome-stars">${starsHtml}</span>` : ''}
           ${modeBadgeHtml}
@@ -2465,8 +2770,9 @@ export class DronGameApp {
       <div class="outcome-actions">
         ${expandLimitBtn}
         <button id="btn-outcome-retry" class="btn-outline" type="button">Popraw</button>
+        ${farmActionBtns}
         ${
-          result.success && nextLevel
+          this.activeMode !== 'farm' && result.success && nextLevel
             ? `<button id="btn-outcome-next" class="btn-primary" type="button">Następna misja (${nextLevel.number})</button>`
             : ''
         }
@@ -2480,6 +2786,18 @@ export class DronGameApp {
     this.outcomeDockEl.querySelector('#btn-expand-vm-limit')?.addEventListener('click', () => {
       this.sandboxLimitMult = Math.min(8, this.sandboxLimitMult * 2);
       this.runMission(false);
+    });
+    this.outcomeDockEl.querySelector('#btn-outcome-shop')?.addEventListener('click', () => {
+      this.farmSubTab = 'shop';
+      this.hideOutcome();
+      this.renderModePanel();
+      soundEngine.playUiClick();
+    });
+    this.outcomeDockEl.querySelector('#btn-outcome-farm-next')?.addEventListener('click', () => {
+      this.farmReward = null;
+      this.farmStatusMsg = '';
+      this.loadActiveFarmContract();
+      soundEngine.playUiClick();
     });
     const nextBtn = this.outcomeDockEl.querySelector('#btn-outcome-next');
     if (nextBtn && nextLevel) {

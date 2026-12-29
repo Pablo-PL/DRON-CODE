@@ -29,6 +29,14 @@ function shortEventLabel(ev: SimEvent): string {
       return 'Czekaj';
     case 'scan':
       return 'Skan';
+    case 'turbo_move':
+      return 'Turbo Lot';
+    case 'pulse_scan':
+      return 'Impuls 3x3';
+    case 'magnet_pull':
+      return 'Magnes';
+    case 'solar_charge':
+      return 'Solar';
     case 'wind_push':
       return 'Wiatr';
     case 'gate_close':
@@ -60,7 +68,18 @@ function eventPillClass(ev: SimEvent): string {
     return 'is-err';
   }
   if (ev.actorId === 'rival') return 'is-rival';
-  if (ev.type === 'pickup' || ev.type === 'drop' || ev.type === 'activate' || ev.type === 'charge' || ev.type === 'scan' || ev.type === 'wind_push') {
+  if (
+    ev.type === 'pickup' ||
+    ev.type === 'drop' ||
+    ev.type === 'activate' ||
+    ev.type === 'charge' ||
+    ev.type === 'scan' ||
+    ev.type === 'turbo_move' ||
+    ev.type === 'pulse_scan' ||
+    ev.type === 'magnet_pull' ||
+    ev.type === 'solar_charge' ||
+    ev.type === 'wind_push'
+  ) {
     return 'is-special';
   }
   return '';
@@ -202,6 +221,14 @@ export class TimelineBar {
             ? ev.sensorFault?.mitigated
               ? 'FX'
               : 'GL'
+            : ev.type === 'turbo_move'
+            ? 'TB'
+            : ev.type === 'pulse_scan'
+            ? 'PS'
+            : ev.type === 'magnet_pull'
+            ? 'MG'
+            : ev.type === 'solar_charge'
+            ? 'SL'
             : ev.type === 'victory'
             ? 'OK'
             : ev.type === 'crash' || ev.type === 'laser_hit' || ev.type === 'cargo_damaged'
