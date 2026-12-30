@@ -50,6 +50,12 @@ export function isCachedProceduralTexture(tex: THREE.Texture | null | undefined)
   return Boolean(tex && cachedTexturesSet.has(tex));
 }
 
+export function markAllProceduralTexturesDirty(): void {
+  for (const tex of cachedTexturesSet) {
+    tex.needsUpdate = true;
+  }
+}
+
 // Fast deterministic PRNG (Mulberry32) so procedural textures stay sharp and reproducible
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;

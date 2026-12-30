@@ -19,10 +19,15 @@ import { getWorldTheme, WorldThemeMeta } from './themes';
 import {
   getSharedPropTextures,
   getThemePBRTextures,
+  markAllProceduralTexturesDirty,
   PBRSurface,
   SharedPropTextures,
 } from './textures';
-import { buildTimeOfDayPMREM, LivingBaseEnvironment } from './environment';
+import {
+  buildTimeOfDayPMREM,
+  LivingBaseEnvironment,
+  markEnvironmentTexturesDirty,
+} from './environment';
 
 const TILE_SIZE = 1.25;
 
@@ -151,7 +156,10 @@ export class DroneScene {
   private clock = new THREE.Clock();
   private elapsed = 0;
   private pausedForHiddenTab = false;
+  private pausedForMobileTab = false;
   private contextLost = false;
+  private lastCanvasW = 0;
+  private lastCanvasH = 0;
 
   // Lights & Living World Environment
   private hemiLight!: THREE.HemisphereLight;
@@ -280,10 +288,12 @@ export class DroneScene {
       this.pausedForHiddenTab = true;
       cancelAnimationFrame(this.rafId);
       this.rafId = 0;
-    } else if (this.pausedForHiddenTab && !this.contextLost) {
+    } else if (this.pausedForHiddenTab) {
       this.pausedForHiddenTab = false;
-      this.clock.getDelta();
-      this.animate();
+      if (!this.pausedForMobileTab && !this.contextLost && !this.rafId) {
+        this.clock.getDelta();
+        this.animate();
+      }
     }
   };
 
@@ -297,13 +307,17 @@ export class DroneScene {
 
   private readonly onContextRestored = (): void => {
     this.contextLost = false;
+    markAllProceduralTexturesDirty();
+    markEnvironmentTexturesDirty();
     this.setupEnvironment();
     if (this.level && this.lastSnapshot) {
       this.rebuildArenaGeometry(this.level);
       this.applySnapshotImmediate(this.lastSnapshot);
     }
-    this.clock.getDelta();
-    this.animate();
+    if (!this.pausedForHiddenTab && !this.pausedForMobileTab && !this.rafId) {
+      this.clock.getDelta();
+      this.animate();
+    }
     this.callbacks.onContextLostChange?.(false);
   };
 
@@ -323,6 +337,8 @@ export class DroneScene {
       antialias: true,
       powerPreference: 'high-performance',
     });
+    this.lastCanvasW = w;
+    this.lastCanvasH = h;
     this.renderer.setSize(w, h);
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
@@ -372,6 +388,7 @@ export class DroneScene {
     this.scene.add(this.nextTileGroup);
 
     // Constrained OrbitControls — rotates around vertical Y axis (+/-75°), never full 360°
+    this.renderer.domElement.style.touchAction = 'none';
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
@@ -612,11 +629,14 @@ export class DroneScene {
     const vFov = THREE.MathUtils.degToRad(this.camera.fov);
     const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect);
 
-    const dir = new THREE.Vector3(0.22, 0.85, 0.84).normalize();
-    const padW = this.boardWorldW * 1.18;
-    const padD = this.boardWorldD * 1.18;
-    const apparentHeight = padD * 0.7 + 1.55;
-    const apparentWidth = padW * 1.06 + padD * 0.18;
+    const isPortrait = aspect < 0.95;
+    const dir = isPortrait
+      ? new THREE.Vector3(0.14, 1.06, 0.78).normalize()
+      : new THREE.Vector3(0.22, 0.85, 0.84).normalize();
+    const padW = this.boardWorldW * (isPortrait ? 1.24 : 1.18);
+    const padD = this.boardWorldD * (isPortrait ? 1.22 : 1.18);
+    const apparentHeight = padD * (isPortrait ? 0.76 : 0.7) + 1.55;
+    const apparentWidth = padW * 1.06 + padD * (isPortrait ? 0.14 : 0.18);
 
     const distForHeight = apparentHeight / (2 * Math.tan(vFov / 2));
     const distForWidth = apparentWidth / (2 * Math.tan(hFov / 2));
@@ -626,8 +646,8 @@ export class DroneScene {
     this.homeCamPos.copy(this.homeTarget).addScaledVector(dir, dist);
 
     // Tactical top-down fit distance
-    const topH = (this.boardWorldD * 1.14) / (2 * Math.tan(vFov / 2));
-    const topW = (this.boardWorldW * 1.14) / (2 * Math.tan(hFov / 2));
+    const topH = (this.boardWorldD * 1.16) / (2 * Math.tan(vFov / 2));
+    const topW = (this.boardWorldW * 1.16) / (2 * Math.tan(hFov / 2));
     this.topDownCamPos.set(0, Math.max(7.2, topH, topW), 0.14);
 
     this.controls.minDistance = Math.max(3.6, dist * 0.42);
@@ -2739,7 +2759,10 @@ export class DroneScene {
   }
 
   private animate = (): void => {
-    if (this.pausedForHiddenTab || this.contextLost) return;
+    if (this.pausedForHiddenTab || this.pausedForMobileTab || this.contextLost) {
+      this.rafId = 0;
+      return;
+    }
     this.rafId = requestAnimationFrame(this.animate);
     const dt = Math.min(0.05, this.clock.getDelta());
     this.elapsed += dt;
@@ -2792,9 +2815,32 @@ export class DroneScene {
     this.renderer.render(this.scene, this.camera);
   };
 
+  setHiddenPaused(paused: boolean): void {
+    if (this.pausedForMobileTab === paused) return;
+    this.pausedForMobileTab = paused;
+    if (paused) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    } else if (!this.pausedForHiddenTab && !this.contextLost) {
+      this.handleResize();
+      this.clock.getDelta();
+      if (!this.rafId) {
+        this.animate();
+      }
+    }
+  }
+
+  forceResize(): void {
+    this.handleResize();
+  }
+
   private handleResize(): void {
-    const w = Math.max(1, this.container.clientWidth);
-    const h = Math.max(1, this.container.clientHeight);
+    const w = this.container.clientWidth;
+    const h = this.container.clientHeight;
+    if (w < 10 || h < 10) return;
+    if (w === this.lastCanvasW && h === this.lastCanvasH) return;
+    this.lastCanvasW = w;
+    this.lastCanvasH = h;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);

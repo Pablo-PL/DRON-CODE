@@ -193,7 +193,7 @@ export class TimelineBar {
 
   private renderTrack(): void {
     if (this.events.length === 0) {
-      this.trackEl.innerHTML = '<span class="tl-empty">Uruchom kod, aby przeglądać kroki i logi na osi czasu.</span>';
+      this.trackEl.innerHTML = '<span class="tl-empty">Uruchom kod, aby sterować osią czasu.</span>';
       return;
     }
 

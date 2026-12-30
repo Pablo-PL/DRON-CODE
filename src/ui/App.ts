@@ -58,6 +58,7 @@ import { runBuiltInRegressionSuite } from '../modes/regressionRunner';
 
 type InfoTab = 'brief' | 'api' | 'hint';
 type DebugTab = 'console' | 'vars';
+type MobileView = 'scene' | 'code' | 'console';
 
 const WORLD_THEME_PREF_KEY = 'dronlab_world_theme_v1';
 const UI_MODE_PREF_KEY = 'dronlab_ui_mode_v1';
@@ -70,6 +71,10 @@ const ICON_SUN = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" st
 const ICON_MOON = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.3 9.7A5.6 5.6 0 0 1 6.3 2.7a5.6 5.6 0 1 0 7 7z"/></svg>`;
 const ICON_SOUND_ON = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6h2.8L9 3v10L5.3 10H2.5V6z"/><path d="M11.4 5.4a3.6 3.6 0 0 1 0 5.2M13.3 3.6a6.2 6.2 0 0 1 0 8.8"/></svg>`;
 const ICON_SOUND_OFF = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 6h2.8L9 3v10L5.3 10H2.5V6z"/><path d="M11.5 6l3 4M14.5 6l-3 4"/></svg>`;
+const ICON_MENU = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>`;
+const ICON_CUBE = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8L13.5 5v6L8 14.2 2.5 11V5L8 1.8z"/><path d="M2.5 5L8 8.2 13.5 5M8 8.2v6"/></svg>`;
+const ICON_CODE = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 4.2L2 8l3.5 3.8M10.5 4.2L14 8l-3.5 3.8M8.8 3.2L7.2 12.8"/></svg>`;
+const ICON_TERMINAL = `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="2.5" width="12" height="11" rx="1.6"/><path d="M4.8 6.2L7 8 4.8 9.8M8.2 10h3"/></svg>`;
 
 function readSavedTheme(): WorldThemeId {
   try {
@@ -123,6 +128,7 @@ export class DronGameApp {
   private ghostEnabled = false;
   private cameraMode: CameraMode = 'orbit';
   private sandboxLimitMult = 1;
+  private mobileView: MobileView = 'scene';
 
   // Mode-specific runtime state
   private bugHuntOriginalCode = '';
@@ -231,6 +237,18 @@ export class DronGameApp {
   private authSubmitBtn!: HTMLButtonElement;
   private authTabLogin!: HTMLButtonElement;
   private authTabRegister!: HTMLButtonElement;
+  // Mobile responsive workbench references
+  private workspaceEl!: HTMLElement;
+  private mobileLangSelectEl!: HTMLSelectElement;
+  private mobileMenuBtnEl!: HTMLButtonElement;
+  private mobileDrawerBackdropEl!: HTMLElement;
+  private mobileDrawerBodyEl!: HTMLElement;
+  private mobileQuickBarEl!: HTMLElement;
+  private mobileRcPadEl!: HTMLElement;
+  private mobileMissionStripEl!: HTMLButtonElement;
+  private mobileCodeTabLabelEl!: HTMLElement;
+  private mobileConsoleDotEl!: HTMLElement;
+  private mobileRunBtnEl!: HTMLButtonElement;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -245,6 +263,7 @@ export class DronGameApp {
     this.syncHardcoreUI();
     this.syncCameraUI();
     this.syncTimeOfDayUI();
+    this.setMobileView('scene');
 
     // Expose regression suite runner on window for DevTools console verification
     if (typeof window !== 'undefined') {
@@ -267,6 +286,14 @@ export class DronGameApp {
         this.loadLevel(nextShared);
       }
     });
+
+    window.addEventListener('resize', () => {
+      const pause3d = this.isMobileViewport() && this.mobileView !== 'scene';
+      this.scene?.setHiddenPaused(pause3d);
+      if (!pause3d) {
+        this.scene?.forceResize();
+      }
+    });
   }
 
   private tryReadHashLevel(): LevelDef | null {
@@ -280,30 +307,34 @@ export class DronGameApp {
   private applyAppearanceAttrs(): void {
     document.documentElement.dataset.uiMode = this.uiMode;
     document.documentElement.dataset.worldTheme = this.worldTheme;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (meta) {
+      meta.content = this.uiMode === 'dark' ? '#1e2127' : '#e9e4dc';
+    }
   }
 
   private renderShell(): void {
     this.root.innerHTML = `
       <header class="topbar">
-        <div class="topbar-group">
+        <div class="topbar-group topbar-primary">
           <h1 class="brand-title">DronLab</h1>
-          <span class="topbar-sep" aria-hidden="true"></span>
+          <span class="topbar-sep desktop-only" aria-hidden="true"></span>
           <button id="btn-mission-picker" class="mission-picker-btn" type="button" title="Wybierz misję z kampanii (6 rozdziałów)">
             <span class="mission-num" id="topbar-level-num">1.1</span>
             <span class="mission-name" id="topbar-level-name">Pierwszy Start</span>
             <span class="mission-caret" aria-hidden="true">▾</span>
           </button>
-          <button id="btn-open-editor" class="btn-subtle" type="button" title="Kreator map i tryb Sandbox">Edytor</button>
+          <button id="btn-open-editor" class="btn-subtle desktop-only" type="button" title="Kreator map i tryb Sandbox">Edytor</button>
         </div>
 
-        <nav class="lang-switcher" aria-label="Wybór języka programowania">
+        <nav class="lang-switcher desktop-only" aria-label="Wybór języka programowania">
           ${LANGUAGES.map((l) => {
             const label = l.id === 'javascript' ? 'JS' : l.label;
             return `<button id="lang-btn-${l.id}" class="lang-btn" data-lang="${l.id}" type="button">${label}</button>`;
           }).join('')}
         </nav>
 
-        <div class="topbar-group topbar-user">
+        <div class="topbar-group topbar-user desktop-only">
           <button id="btn-classroom-mode" class="btn-subtle" type="button" title="Tryb Lekcja / Klasa: ukrywa podpowiedzi i pokazuje kryteria oceny">Klasa</button>
           <button id="btn-ranking-modal" class="btn-subtle" type="button" title="Code Golf, ranking lokalny oraz eksport/import zapisu">Ranking</button>
           <button id="btn-test-suite" class="btn-subtle" type="button" title="Uruchom wbudowany pakiet testów regresyjnych">Testy</button>
@@ -314,9 +345,18 @@ export class DronGameApp {
           <span class="user-name" id="user-display-name">Gość</span>
           <button id="btn-logout" class="btn-subtle" type="button">Wyloguj</button>
         </div>
+
+        <div class="mobile-topbar-actions">
+          <select id="select-mobile-lang" class="mobile-lang-select" aria-label="Wybierz język programowania">
+            ${LANGUAGES.map((l) => `<option value="${l.id}">${l.id === 'javascript' ? 'JS' : l.label}</option>`).join('')}
+          </select>
+          <button id="btn-mobile-menu" class="btn-subtle btn-with-icon mobile-menu-btn" type="button" aria-label="Otwórz menu, tryby i ustawienia">
+            ${ICON_MENU}<span>Menu</span>
+          </button>
+        </div>
       </header>
 
-      <main class="workspace" id="workspace">
+      <main class="workspace" id="workspace" data-mobile-view="scene">
         <section class="pane-left" id="pane-left" aria-label="Edytor kodu i opis misji">
           <nav class="mode-bar" id="mode-bar" aria-label="Wybór trybu gry">
             ${GAME_MODES.map(
@@ -370,6 +410,8 @@ export class DronGameApp {
           <div id="mode-panel-host"></div>
 
           <div class="editor-host" id="editor-host"></div>
+
+          <div class="mobile-quick-bar" id="mobile-quick-bar" role="toolbar" aria-label="Szybkie wstawianie komend"></div>
 
           <div class="exec-bar">
             <div class="exec-actions">
@@ -460,6 +502,8 @@ export class DronGameApp {
             </div>
           </div>
 
+          <button type="button" class="mobile-mission-strip" id="mobile-mission-strip" title="Przejdź do edytora i opisu misji"></button>
+
           <div class="viewport-stage">
             <div class="viewport-canvas" id="viewport-3d"></div>
             <div class="webgl-lost-notice" id="webgl-lost-notice" role="alert" style="display:none;">
@@ -469,9 +513,36 @@ export class DronGameApp {
 
           <div id="timeline-host"></div>
 
+          <div class="mobile-rc-pad hidden" id="mobile-rc-pad" role="region" aria-label="Sterowanie RC drona"></div>
+
           <div class="outcome-dock" id="outcome-banner" role="status"></div>
         </section>
       </main>
+
+      <nav class="mobile-bottom-bar" id="mobile-bottom-bar" aria-label="Nawigacja mobilna">
+        <button type="button" class="mb-tab is-active" data-mobile-tab="scene" aria-pressed="true">
+          ${ICON_CUBE}<span>Scena 3D</span>
+        </button>
+        <button type="button" class="mb-tab" data-mobile-tab="code" aria-pressed="false">
+          ${ICON_CODE}<span id="mb-code-label">Kod</span>
+        </button>
+        <button type="button" class="mb-tab" data-mobile-tab="console" aria-pressed="false">
+          ${ICON_TERMINAL}<span>Logi</span><span class="mb-dot" id="mb-console-dot" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="mb-run-btn" id="btn-mobile-run">
+          ${ICON_PLAY}<span>Start</span>
+        </button>
+      </nav>
+
+      <div class="modal-backdrop mobile-drawer-backdrop" id="mobile-drawer-backdrop">
+        <div class="mobile-drawer" role="dialog" aria-modal="true" aria-label="Menu i ustawienia DronLab">
+          <div class="modal-head">
+            <h2>Menu i ustawienia</h2>
+            <button id="btn-close-mobile-drawer" class="modal-close" type="button" aria-label="Zamknij menu">×</button>
+          </div>
+          <div class="mobile-drawer-body" id="mobile-drawer-body"></div>
+        </div>
+      </div>
 
       <div class="modal-backdrop" id="campaign-backdrop">
         <div class="campaign-modal" role="dialog" aria-modal="true" aria-label="Wybór misji">
@@ -536,6 +607,17 @@ export class DronGameApp {
       </div>
     `;
 
+    this.workspaceEl = this.root.querySelector('#workspace')!;
+    this.mobileLangSelectEl = this.root.querySelector('#select-mobile-lang')!;
+    this.mobileMenuBtnEl = this.root.querySelector('#btn-mobile-menu')!;
+    this.mobileDrawerBackdropEl = this.root.querySelector('#mobile-drawer-backdrop')!;
+    this.mobileDrawerBodyEl = this.root.querySelector('#mobile-drawer-body')!;
+    this.mobileQuickBarEl = this.root.querySelector('#mobile-quick-bar')!;
+    this.mobileRcPadEl = this.root.querySelector('#mobile-rc-pad')!;
+    this.mobileMissionStripEl = this.root.querySelector('#mobile-mission-strip')!;
+    this.mobileCodeTabLabelEl = this.root.querySelector('#mb-code-label')!;
+    this.mobileConsoleDotEl = this.root.querySelector('#mb-console-dot')!;
+    this.mobileRunBtnEl = this.root.querySelector('#btn-mobile-run')!;
     this.missionBtnEl = this.root.querySelector('#btn-mission-picker')!;
     this.editorOpenBtnEl = this.root.querySelector('#btn-open-editor')!;
     this.classroomBtnEl = this.root.querySelector('#btn-classroom-mode')!;
@@ -943,11 +1025,48 @@ export class DronGameApp {
     });
 
     this.root.querySelector('#btn-logout')!.addEventListener('click', () => {
-      soundEngine.stopRotor();
-      authStorage.logout();
-      this.user = null;
-      this.updateUserHeader();
-      this.openAuthOverlay(true);
+      this.performLogout();
+    });
+
+    // Mobile topbar language selector & Menu drawer
+    this.mobileLangSelectEl.addEventListener('change', () => {
+      const lang = this.mobileLangSelectEl.value as LanguageId;
+      this.selectLanguage(lang);
+      if (this.isMobileViewport() && this.mobileView !== 'code') {
+        this.setMobileView('code');
+      }
+    });
+
+    this.mobileMenuBtnEl.addEventListener('click', () => {
+      this.openMobileDrawer();
+      soundEngine.playUiClick();
+    });
+    this.root.querySelector('#btn-close-mobile-drawer')!.addEventListener('click', () => {
+      this.mobileDrawerBackdropEl.classList.remove('is-open');
+    });
+    this.mobileDrawerBackdropEl.addEventListener('click', (e) => {
+      if (e.target === this.mobileDrawerBackdropEl) {
+        this.mobileDrawerBackdropEl.classList.remove('is-open');
+      }
+    });
+
+    // Mobile mission strip jumps straight to Code / Briefing (or Farm Shop)
+    this.mobileMissionStripEl.addEventListener('click', () => {
+      this.setMobileView('code');
+      soundEngine.playUiClick();
+    });
+
+    // Mobile Bottom Bar Navigation + Primary Run button
+    this.root.querySelectorAll<HTMLButtonElement>('[data-mobile-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const view = btn.dataset.mobileTab as MobileView;
+        this.setMobileView(view);
+        soundEngine.playUiClick();
+      });
+    });
+
+    this.mobileRunBtnEl.addEventListener('click', () => {
+      this.runMission(false);
     });
 
     // Global keyboard shortcuts (F10 step, Shift+F10 back, Esc close modals, RC flight keys)
@@ -956,6 +1075,7 @@ export class DronGameApp {
         this.campaignBackdropEl.classList.remove('is-open');
         this.rankingBackdropEl.classList.remove('is-open');
         this.testsBackdropEl.classList.remove('is-open');
+        this.mobileDrawerBackdropEl.classList.remove('is-open');
         this.levelEditor.close();
         return;
       }
@@ -1075,6 +1195,421 @@ export class DronGameApp {
       const isAct = btn.dataset.tod === this.timeOfDay;
       btn.classList.toggle('is-active', isAct);
       btn.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+    });
+  }
+
+  private performLogout(): void {
+    soundEngine.stopRotor();
+    authStorage.logout();
+    this.user = null;
+    this.updateUserHeader();
+    this.mobileDrawerBackdropEl.classList.remove('is-open');
+    this.openAuthOverlay(true);
+  }
+
+  private isMobileViewport(): boolean {
+    return typeof window !== 'undefined' && window.innerWidth <= 768;
+  }
+
+  private setMobileView(view: MobileView): void {
+    this.mobileView = view;
+    this.workspaceEl.dataset.mobileView = view;
+    this.root.querySelectorAll<HTMLButtonElement>('[data-mobile-tab]').forEach((btn) => {
+      const active = btn.dataset.mobileTab === view;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    const pause3d = this.isMobileViewport() && view !== 'scene';
+    this.scene?.setHiddenPaused(pause3d);
+    if (view === 'scene') {
+      requestAnimationFrame(() => this.scene?.forceResize());
+    } else if (view === 'console') {
+      this.mobileConsoleDotEl.classList.remove('has-unread');
+      if (this.consoleCollapsed) {
+        this.consoleCollapsed = false;
+        this.consolePanelEl.classList.remove('is-collapsed');
+        this.consoleToggleBtn.textContent = 'Debugger ▾';
+      }
+      if (this.activeDebugTab === 'vars') {
+        this.renderVariablesInspector();
+      }
+    }
+  }
+
+  private updateMobileMissionStrip(): void {
+    if (!this.mobileMissionStripEl) return;
+    const modeMeta = GAME_MODES.find((m) => m.id === this.activeMode);
+    if (this.activeMode === 'farm') {
+      const farm = this.getFarmState();
+      this.mobileMissionStripEl.innerHTML = `
+        <span class="mms-badge">Farma</span>
+        <span class="mms-text">${this.escapeHtml(this.currentLevel.title)} (${farm.credits} pkt)</span>
+        <span class="mms-cta">Sklep i kod</span>
+      `;
+      return;
+    }
+    const shortBrief = this.currentLevel.briefing.split(/[.!?]/)[0]?.trim() || this.currentLevel.subtitle;
+    const badge = this.activeMode === 'campaign' ? `Misja ${this.currentLevel.number}` : (modeMeta?.shortLabel ?? 'Tryb');
+    this.mobileMissionStripEl.innerHTML = `
+      <span class="mms-badge">${this.escapeHtml(badge)}</span>
+      <span class="mms-text">${this.escapeHtml(shortBrief)}</span>
+      <span class="mms-cta">${this.currentLang === 'blocks' ? 'Bloczki' : 'Edytuj'}</span>
+    `;
+  }
+
+  private renderMobileQuickBar(): void {
+    if (!this.mobileQuickBarEl) return;
+    if (this.currentLang === 'blocks') {
+      this.mobileQuickBarEl.classList.add('hidden');
+      this.mobileQuickBarEl.innerHTML = '';
+      return;
+    }
+    this.mobileQuickBarEl.classList.remove('hidden');
+
+    const lang = this.currentLang;
+    const makeCmd = (py: string, c: string, java: string, js: string): string =>
+      lang === 'python' ? py : lang === 'c' ? c : lang === 'java' ? java : js;
+
+    const chips: { label: string; insert: string; kind?: 'skill' | 'ctrl' }[] = [];
+
+    if (this.activeMode === 'farm') {
+      const unlocked = new Set(this.getFarmState().skills);
+      if (unlocked.has('skill_turbo')) {
+        chips.push({
+          label: 'Turbo 2x',
+          insert: makeCmd('drone.turbo_move()', 'drone_turbo_move();', 'drone.turboMove();', 'drone.turboMove();'),
+          kind: 'skill',
+        });
+      }
+      if (unlocked.has('skill_pulse')) {
+        chips.push({
+          label: 'Impuls 360',
+          insert: makeCmd('drone.pulse_scan()', 'drone_pulse_scan();', 'drone.pulseScan();', 'drone.pulseScan();'),
+          kind: 'skill',
+        });
+      }
+      if (unlocked.has('skill_magnet')) {
+        chips.push({
+          label: 'Magnes',
+          insert: makeCmd('drone.magnet_pull()', 'drone_magnet_pull();', 'drone.magnetPull();', 'drone.magnetPull();'),
+          kind: 'skill',
+        });
+      }
+      if (unlocked.has('skill_solar')) {
+        chips.push({
+          label: 'Solar +6',
+          insert: makeCmd('drone.solar_charge()', 'drone_solar_charge();', 'drone.solarCharge();', 'drone.solarCharge();'),
+          kind: 'skill',
+        });
+      }
+    }
+
+    const isAgro = this.activeMode === 'farm' && this.farmKind === 'harvest';
+    chips.push(
+      { label: 'Leć', insert: makeCmd('drone.move()', 'drone_move();', 'drone.move();', 'drone.move();') },
+      { label: 'Prawo', insert: makeCmd('drone.turn_right()', 'drone_turn_right();', 'drone.turnRight();', 'drone.turnRight();') },
+      { label: 'Lewo', insert: makeCmd('drone.turn_left()', 'drone_turn_left();', 'drone.turnLeft();', 'drone.turnLeft();') },
+      {
+        label: isAgro ? 'Zbierz' : 'Podnieś',
+        insert: makeCmd(
+          isAgro ? 'drone.harvest()' : 'drone.pickup()',
+          'drone_pickup();',
+          'drone.pickup();',
+          'drone.pickup();'
+        ),
+      },
+      { label: 'Odłóż', insert: makeCmd('drone.drop()', 'drone_drop();', 'drone.drop();', 'drone.drop();') },
+      {
+        label: isAgro ? 'Nawodnij' : 'Skanuj',
+        insert: makeCmd(
+          isAgro ? 'drone.water()' : 'drone.scan()',
+          'drone_scan();',
+          'drone.scan();',
+          'drone.scan();'
+        ),
+      },
+      { label: 'Ładuj', insert: makeCmd('drone.charge()', 'drone_charge();', 'drone.charge();', 'drone.charge();') },
+      { label: 'Przełącz', insert: makeCmd('drone.activate()', 'drone_activate();', 'drone.activate();', 'drone.activate();') },
+      { label: 'Czekaj', insert: makeCmd('drone.wait()', 'drone_wait();', 'drone.waitTurn();', 'drone.wait();') },
+      {
+        label: 'Pętla for',
+        insert: makeCmd(
+          'for i in range(3):\n    drone.move()',
+          'for (int i = 0; i < 3; i++) {\n    drone_move();\n}',
+          'for (int i = 0; i < 3; i++) {\n    drone.move();\n}',
+          'for (let i = 0; i < 3; i++) {\n  drone.move();\n}'
+        ),
+        kind: 'ctrl',
+      },
+      {
+        label: 'Dopóki !G',
+        insert: makeCmd(
+          'while not drone.at_goal():\n    drone.move()',
+          'while (!at_goal()) {\n    drone_move();\n}',
+          'while (!drone.atGoal()) {\n    drone.move();\n}',
+          'while (!drone.atGoal()) {\n  drone.move();\n}'
+        ),
+        kind: 'ctrl',
+      },
+      {
+        label: 'Jeżeli',
+        insert: makeCmd(
+          'if drone.front_clear():\n    drone.move()',
+          'if (front_clear()) {\n    drone_move();\n}',
+          'if (drone.frontClear()) {\n    drone.move();\n}',
+          'if (drone.frontClear()) {\n  drone.move();\n}'
+        ),
+        kind: 'ctrl',
+      },
+      { label: 'Wcięcie', insert: '    ', kind: 'ctrl' }
+    );
+
+    this.mobileQuickBarEl.innerHTML = chips
+      .map(
+        (c, idx) =>
+          `<button type="button" class="mq-btn${c.kind ? ` is-${c.kind}` : ''}" data-mq-idx="${idx}">${this.escapeHtml(c.label)}</button>`
+      )
+      .join('');
+
+    this.mobileQuickBarEl.querySelectorAll<HTMLButtonElement>('.mq-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.mqIdx);
+        const item = chips[idx];
+        if (item) {
+          this.editor.insertSnippet(item.insert);
+          soundEngine.playUiClick();
+        }
+      });
+    });
+  }
+
+  private renderMobileRcPad(): void {
+    if (!this.mobileRcPadEl) return;
+    if (this.activeMode !== 'rc') {
+      this.mobileRcPadEl.classList.add('hidden');
+      this.mobileRcPadEl.innerHTML = '';
+      return;
+    }
+    this.mobileRcPadEl.classList.remove('hidden');
+    const count = this.rcSession?.getActions().length ?? 0;
+    this.mobileRcPadEl.innerHTML = `
+      <div class="mrc-row">
+        <button type="button" class="mp-rc-btn mrc-dir" data-mrc-act="turn_left">Lewo</button>
+        <button type="button" class="mp-rc-btn is-primary mrc-dir" data-mrc-act="move">Naprzód</button>
+        <button type="button" class="mp-rc-btn mrc-dir" data-mrc-act="turn_right">Prawo</button>
+      </div>
+      <div class="mrc-row mrc-tools">
+        <button type="button" class="mp-btn mp-btn-xs" data-mrc-act="pickup">Podnieś</button>
+        <button type="button" class="mp-btn mp-btn-xs" data-mrc-act="drop">Odłóż</button>
+        <button type="button" class="mp-btn mp-btn-xs" data-mrc-act="activate">Aktywuj</button>
+        <button type="button" class="mp-btn mp-btn-xs" data-mrc-act="charge">Ładuj</button>
+        <button type="button" class="mp-btn mp-btn-xs" data-mrc-act="scan">Skanuj</button>
+        <button type="button" class="mp-btn mp-btn-xs" data-mrc-act="wait">Czekaj</button>
+      </div>
+      <div class="mrc-row mrc-foot">
+        <button type="button" class="mp-btn" id="mrc-undo"${count === 0 ? ' disabled' : ''}>Cofnij</button>
+        <button type="button" class="mp-btn" id="mrc-reset">Reset RC</button>
+        <button type="button" class="mp-btn is-accent" id="mrc-gen"${count === 0 ? ' disabled' : ''}>Generuj kod (${count})</button>
+      </div>
+    `;
+
+    this.mobileRcPadEl.querySelectorAll<HTMLButtonElement>('[data-mrc-act]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.handleRcAction(btn.dataset.mrcAct as RCAction);
+      });
+    });
+    this.mobileRcPadEl.querySelector('#mrc-undo')?.addEventListener('click', () => this.handleRcUndo());
+    this.mobileRcPadEl.querySelector('#mrc-reset')?.addEventListener('click', () => this.handleRcReset());
+    this.mobileRcPadEl.querySelector('#mrc-gen')?.addEventListener('click', () => {
+      this.handleRcGenerateCode();
+      if (this.isMobileViewport()) {
+        this.setMobileView('code');
+      }
+    });
+  }
+
+  private openMobileDrawer(): void {
+    this.renderMobileDrawer();
+    this.mobileDrawerBackdropEl.classList.add('is-open');
+  }
+
+  private renderMobileDrawer(): void {
+    const maxStars = CAMPAIGN_LEVELS.length * 3;
+    const totalStars = this.user
+      ? CAMPAIGN_LEVELS.reduce((acc, lvl) => acc + (this.user!.progress[lvl.id]?.stars ?? 0), 0)
+      : 0;
+    const userLabel = this.user ? this.user.username : 'Gość';
+    const modeRecs = this.user?.progress[this.currentLevel.id]?.modeRecords;
+    const campDone = Boolean(this.user?.progress[this.currentLevel.id]?.completed);
+    const farmDone = this.getFarmState().contractsCompleted > 0;
+    const soundOn = soundEngine.isEnabled();
+
+    this.mobileDrawerBodyEl.innerHTML = `
+      <div class="md-profile-row">
+        <div>
+          <strong class="md-user">${this.escapeHtml(userLabel)}</strong>
+          <span class="md-stars">★ ${totalStars}/${maxStars}</span>
+        </div>
+        <button type="button" class="btn-subtle" id="md-logout">Wyloguj</button>
+      </div>
+
+      <div class="md-section">
+        <div class="md-section-title">Tryb gry</div>
+        <div class="md-grid-2">
+          ${GAME_MODES.map((m) => {
+            const done =
+              m.id === 'campaign' ? campDone : m.id === 'farm' ? farmDone : Boolean(modeRecs?.[m.id]?.completed);
+            return `
+              <button type="button" class="md-choice${m.id === this.activeMode ? ' is-active' : ''}${done ? ' is-done' : ''}" data-md-mode="${m.id}">
+                <span>${this.escapeHtml(m.shortLabel)}</span>
+                <span class="mode-btn-dot" aria-hidden="true"></span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </div>
+
+      <div class="md-section">
+        <div class="md-section-title">Język programowania</div>
+        <div class="md-chip-row">
+          ${LANGUAGES.map((l) => {
+            const label = l.id === 'javascript' ? 'JS' : l.label;
+            return `<button type="button" class="md-choice${l.id === this.currentLang ? ' is-active' : ''}" data-md-lang="${l.id}">${label}</button>`;
+          }).join('')}
+        </div>
+      </div>
+
+      <div class="md-section">
+        <div class="md-section-title">Scena 3D i pory dnia</div>
+        <div class="md-chip-row">
+          ${TIME_OF_DAY_OPTIONS.map(
+            (t) =>
+              `<button type="button" class="md-choice${t.id === this.timeOfDay ? ' is-active' : ''}" data-md-tod="${t.id}">${t.label}</button>`
+          ).join('')}
+        </div>
+        <div class="md-grid-2">
+          ${WORLD_THEMES.map(
+            (t) =>
+              `<button type="button" class="md-choice${t.id === this.worldTheme ? ' is-active' : ''}" data-md-theme="${t.id}">${this.escapeHtml(t.label)}</button>`
+          ).join('')}
+        </div>
+      </div>
+
+      <div class="md-section">
+        <div class="md-section-title">Ustawienia i narzędzia</div>
+        <div class="md-grid-2">
+          <button type="button" class="md-choice" id="md-ui-mode">Motyw: ${this.uiMode === 'dark' ? 'Ciemny' : 'Jasny'}</button>
+          <button type="button" class="md-choice${soundOn ? ' is-active' : ''}" id="md-sound">Dźwięk: ${soundOn ? 'Wł.' : 'Cisza'}</button>
+          <button type="button" class="md-choice${this.classroomMode ? ' is-active' : ''}" id="md-classroom">Tryb Klasa: ${this.classroomMode ? 'Wł.' : 'Wył.'}</button>
+          <button type="button" class="md-choice${this.hardcoreMode ? ' is-active' : ''}" id="md-hardcore">Hardcore: ${this.hardcoreMode ? 'ON' : 'OFF'}</button>
+          <button type="button" class="md-choice${this.ghostEnabled ? ' is-active' : ''}" id="md-ghost"${this.ghostBtnEl.disabled ? ' disabled' : ''}>Duch 3D: ${this.ghostEnabled ? 'ON' : 'OFF'}</button>
+          <button type="button" class="md-choice" id="md-reset-tpl">Przywróć szablon</button>
+          <button type="button" class="md-choice" id="md-editor">Edytor / Sandbox</button>
+          <button type="button" class="md-choice" id="md-ranking">Ranking i Zapis</button>
+          <button type="button" class="md-choice" id="md-tests">Testy pakietu</button>
+          <button type="button" class="md-choice" id="md-campaigns">Lista misji</button>
+        </div>
+      </div>
+    `;
+
+    const closeDrawer = () => this.mobileDrawerBackdropEl.classList.remove('is-open');
+
+    this.mobileDrawerBodyEl.querySelector('#md-logout')?.addEventListener('click', () => this.performLogout());
+    this.mobileDrawerBodyEl.querySelectorAll<HTMLButtonElement>('[data-md-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.mdMode as GameModeId;
+        this.selectGameMode(mode);
+        closeDrawer();
+        if (this.isMobileViewport()) {
+          if (mode === 'rc') this.setMobileView('scene');
+          else if (mode !== 'campaign' && mode !== 'eco') this.setMobileView('code');
+        }
+      });
+    });
+    this.mobileDrawerBodyEl.querySelectorAll<HTMLButtonElement>('[data-md-lang]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.selectLanguage(btn.dataset.mdLang as LanguageId);
+        closeDrawer();
+        if (this.isMobileViewport()) this.setMobileView('code');
+      });
+    });
+    this.mobileDrawerBodyEl.querySelectorAll<HTMLButtonElement>('[data-md-tod]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const tod = btn.dataset.mdTod as TimeOfDay;
+        this.timeOfDay = tod;
+        try {
+          window.localStorage?.setItem(TIME_OF_DAY_PREF_KEY, tod);
+        } catch {
+          // ignore
+        }
+        this.scene.setTimeOfDay(tod);
+        this.syncTimeOfDayUI();
+        this.renderMobileDrawer();
+        soundEngine.playUiClick();
+      });
+    });
+    this.mobileDrawerBodyEl.querySelectorAll<HTMLButtonElement>('[data-md-theme]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const theme = btn.dataset.mdTheme as WorldThemeId;
+        this.worldTheme = theme;
+        try {
+          window.localStorage?.setItem(WORLD_THEME_PREF_KEY, theme);
+        } catch {
+          // ignore
+        }
+        this.applyAppearanceAttrs();
+        this.syncThemeUI();
+        this.scene.setAppearance(this.worldTheme, this.uiMode);
+        this.renderMobileDrawer();
+        soundEngine.playUiClick();
+      });
+    });
+    this.mobileDrawerBodyEl.querySelector('#md-ui-mode')?.addEventListener('click', () => {
+      this.modeBtnEl.click();
+      this.renderMobileDrawer();
+    });
+    this.mobileDrawerBodyEl.querySelector('#md-sound')?.addEventListener('click', () => {
+      this.soundBtnEl.click();
+      this.renderMobileDrawer();
+    });
+    this.mobileDrawerBodyEl.querySelector('#md-classroom')?.addEventListener('click', () => {
+      this.classroomBtnEl.click();
+      this.renderMobileDrawer();
+    });
+    this.mobileDrawerBodyEl.querySelector('#md-hardcore')?.addEventListener('click', () => {
+      this.hardcoreBtnEl.click();
+      this.renderMobileDrawer();
+    });
+    this.mobileDrawerBodyEl.querySelector('#md-ghost')?.addEventListener('click', () => {
+      this.ghostBtnEl.click();
+      this.renderMobileDrawer();
+    });
+    this.mobileDrawerBodyEl.querySelector('#md-reset-tpl')?.addEventListener('click', () => {
+      this.root.querySelector<HTMLButtonElement>('#btn-reset-code')?.click();
+      closeDrawer();
+      if (this.isMobileViewport()) this.setMobileView('code');
+    });
+    this.mobileDrawerBodyEl.querySelector('#md-editor')?.addEventListener('click', () => {
+      closeDrawer();
+      this.levelEditor.open(this.currentLevel.isCustom ? this.currentLevel : undefined);
+      soundEngine.playUiClick();
+    });
+    this.mobileDrawerBodyEl.querySelector('#md-ranking')?.addEventListener('click', () => {
+      closeDrawer();
+      this.renderRankingModal();
+      this.rankingBackdropEl.classList.add('is-open');
+      soundEngine.playUiClick();
+    });
+    this.mobileDrawerBodyEl.querySelector('#md-tests')?.addEventListener('click', () => {
+      closeDrawer();
+      this.openTestSuiteModal();
+      soundEngine.playUiClick();
+    });
+    this.mobileDrawerBodyEl.querySelector('#md-campaigns')?.addEventListener('click', () => {
+      closeDrawer();
+      this.renderCampaignModal();
+      this.campaignBackdropEl.classList.add('is-open');
+      soundEngine.playUiClick();
     });
   }
 
@@ -1332,7 +1867,13 @@ export class DronGameApp {
     for (const [id, btn] of this.langBtns) {
       btn.classList.toggle('is-active', id === this.currentLang);
     }
+    if (this.mobileLangSelectEl) {
+      this.mobileLangSelectEl.value = this.currentLang;
+    }
     const isBlocks = this.currentLang === 'blocks';
+    if (this.mobileCodeTabLabelEl) {
+      this.mobileCodeTabLabelEl.textContent = isBlocks ? 'Bloczki' : 'Kod';
+    }
     this.editor.setVisible(!isBlocks);
     this.blockEditor.setVisible(isBlocks);
 
@@ -1350,6 +1891,8 @@ export class DronGameApp {
       this.editor.setLanguage(this.currentLang);
     }
     this.renderApiDrawer();
+    this.renderMobileQuickBar();
+    this.updateMobileMissionStrip();
     this.scheduleSyntaxCheck();
   }
 
@@ -1400,16 +1943,22 @@ export class DronGameApp {
     const campDone = Boolean(this.user?.progress[this.currentLevel.id]?.completed);
     const farmDone = this.getFarmState().contractsCompleted > 0;
     for (const [id, btn] of this.modeBtns) {
-      btn.classList.toggle('is-active', id === this.activeMode);
-      btn.setAttribute('aria-pressed', id === this.activeMode ? 'true' : 'false');
+      const active = id === this.activeMode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       const done = id === 'campaign' ? campDone : id === 'farm' ? farmDone : Boolean(modeRecs?.[id]?.completed);
       btn.classList.toggle('is-done', done);
+      if (active && this.isMobileViewport()) {
+        btn.scrollIntoView({ inline: 'center', block: 'nearest' });
+      }
     }
     this.hardcoreBtnEl.style.display = this.activeMode === 'campaign' ? '' : 'none';
   }
 
   private renderModePanel(): void {
     if (!this.modePanel) return;
+    const paneLeft = this.root.querySelector<HTMLElement>('#pane-left');
+    paneLeft?.classList.toggle('is-farm-shop-open', this.activeMode === 'farm' && this.farmSubTab === 'shop');
     const { label: ecoGhostLabel } = this.getEffectiveGhostTrace();
     const canTakeover = Boolean(
       this.lastSnapshot &&
@@ -1443,6 +1992,9 @@ export class DronGameApp {
       farmReward: this.farmReward,
       farmStatusMsg: this.farmStatusMsg,
     });
+    this.renderMobileRcPad();
+    this.renderMobileQuickBar();
+    this.updateMobileMissionStrip();
   }
 
   private selectGameMode(mode: GameModeId, silent = false): void {
@@ -1545,6 +2097,7 @@ export class DronGameApp {
       : `Rozdział ${level.chapter}: ${level.chapterTitle}`;
     this.briefDescEl.textContent = level.briefing;
     this.hintTextEl.textContent = level.hint;
+    this.updateMobileMissionStrip();
   }
 
   private loadActiveFarmContract(silent = false): void {
@@ -1635,6 +2188,9 @@ export class DronGameApp {
   private previewAutograderCase(testCase: AutograderCaseResult): void {
     this.activeAutograderCaseId = testCase.id;
     this.lastRunResult = testCase.runResult;
+    if (this.isMobileViewport()) {
+      this.setMobileView('scene');
+    }
     const initSnap = new DroneSimulator(testCase.levelVariant).getSnapshot();
     this.initialRunSnap = initSnap;
     this.scene.loadLevel(testCase.levelVariant, initSnap);
@@ -2231,8 +2787,15 @@ export class DronGameApp {
         this.appendConsole('info', `Wskazówka: ${result.error.hint}`);
       }
       this.timeline.setEvents([], -1);
+      if (this.isMobileViewport()) {
+        this.setMobileView('scene');
+      }
       this.showOutcome(result);
       return;
+    }
+
+    if (this.isMobileViewport()) {
+      this.setMobileView('scene');
     }
 
     const initialSnap = new DroneSimulator(
@@ -2682,10 +3245,16 @@ export class DronGameApp {
     if (eventIdx !== undefined) {
       row.querySelector('.log-turn-btn')?.addEventListener('click', () => {
         this.seekToTimelineIndex(eventIdx);
+        if (this.isMobileViewport()) {
+          this.setMobileView('scene');
+        }
       });
     }
     this.consoleBodyEl.appendChild(row);
     this.consoleBodyEl.scrollTop = this.consoleBodyEl.scrollHeight;
+    if (this.isMobileViewport() && this.mobileView !== 'console' && (kind === 'error' || kind === 'success')) {
+      this.mobileConsoleDotEl?.classList.add('has-unread');
+    }
   }
 
   private showOutcome(result: RunResult): void {
@@ -2782,6 +3351,9 @@ export class DronGameApp {
     this.outcomeDockEl.classList.add('is-visible');
     this.outcomeDockEl.querySelector('#btn-outcome-retry')!.addEventListener('click', () => {
       this.resetSimulation();
+      if (this.isMobileViewport()) {
+        this.setMobileView('code');
+      }
     });
     this.outcomeDockEl.querySelector('#btn-expand-vm-limit')?.addEventListener('click', () => {
       this.sandboxLimitMult = Math.min(8, this.sandboxLimitMult * 2);
@@ -2791,6 +3363,9 @@ export class DronGameApp {
       this.farmSubTab = 'shop';
       this.hideOutcome();
       this.renderModePanel();
+      if (this.isMobileViewport()) {
+        this.setMobileView('code');
+      }
       soundEngine.playUiClick();
     });
     this.outcomeDockEl.querySelector('#btn-outcome-farm-next')?.addEventListener('click', () => {

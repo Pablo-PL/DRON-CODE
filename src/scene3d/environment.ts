@@ -160,6 +160,19 @@ const skyCache = new Map<string, THREE.CanvasTexture>();
 const terrainTexCache = new Map<string, { map: THREE.CanvasTexture; bump: THREE.CanvasTexture }>();
 let roadTexCache: THREE.CanvasTexture | null = null;
 
+export function markEnvironmentTexturesDirty(): void {
+  for (const tex of skyCache.values()) {
+    tex.needsUpdate = true;
+  }
+  for (const pair of terrainTexCache.values()) {
+    pair.map.needsUpdate = true;
+    pair.bump.needsUpdate = true;
+  }
+  if (roadTexCache) {
+    roadTexCache.needsUpdate = true;
+  }
+}
+
 function getSkyTexture(tod: TimeOfDay, themeId: WorldThemeId): THREE.CanvasTexture {
   const key = `${tod}:${themeId}`;
   const hit = skyCache.get(key);

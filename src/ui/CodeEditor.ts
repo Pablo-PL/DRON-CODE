@@ -409,7 +409,9 @@ export class CodeEditor {
       val[start - 1] !== ' ' &&
       val[start - 1] !== '(' &&
       val[start - 1] !== '!';
-    const text = (needsNewlineBefore ? '\n' : '') + snippet;
+    const lineStartIdx = val.lastIndexOf('\n', Math.max(0, start - 1)) + 1;
+    const lineIndent = val.slice(lineStartIdx, start).match(/^[ \t]*/)?.[0] ?? '';
+    const text = (needsNewlineBefore ? `\n${lineIndent}` : '') + snippet;
     this.textarea.value = val.slice(0, start) + text + val.slice(end);
     this.textarea.focus();
     this.textarea.selectionStart = this.textarea.selectionEnd = start + text.length;
